@@ -18,6 +18,7 @@
 ## Table of contents
 
 - [Overview](#overview)
+- [Why Cloud Hypervisor](#why-cloud-hypervisor)
 - [Features](#features)
 - [Architecture](#architecture)
 - [Security model](#security-model)
@@ -44,6 +45,25 @@ Agents talk to it through the [Model Context Protocol](https://modelcontextproto
 | A busy agent blocks the others | Blocking VM calls run off the event loop, so agents stay independent |
 | Network access is all or nothing at host level | Network is a per-agent switch; with it off the VM has no NIC at all |
 | Hard to see what an agent did | Every tool call is written to a timestamped audit log |
+
+## Why Cloud Hypervisor
+
+An agent that runs arbitrary shell commands and browses arbitrary websites is untrusted code. The isolation boundary has to hold even if that code finds a kernel bug.
+
+- **Separate kernel per agent.** A Docker container shares the host's Linux kernel, so one kernel exploit inside a container can reach the host and every other agent. Each Cloud Hypervisor VM boots its own kernel behind KVM hardware virtualization, so an escape has to break the hypervisor, not just the kernel.
+- **Small, memory-safe hypervisor.** Cloud Hypervisor is written in Rust and only emulates modern virtio devices, with no legacy hardware. That is a much smaller attack surface than a general-purpose emulator like QEMU.
+- **Workspace mounting with virtio-fs.** The agent's real folder on the host appears inside the VM at `/workspace`, with no copying or syncing. Firecracker, the other popular microVM, does not support virtio-fs, so it can't mount a live host folder this way.
+- **Control without a network.** virtio-vsock gives the host a private channel into the guest. That is why networking can be switched off completely and the tools still work.
+- **Fast enough for a desktop.** Each VM runs a full guest with Chromium and a VNC desktop, and still boots to a ready helper in a few seconds.
+- **Hard resource limits.** vCPU and RAM are fixed per VM by the hypervisor, so one runaway agent can't starve the others.
+- **Open source and proven.** It's a Linux Foundation project and one of the hypervisors behind Kata Containers.
+
+| | Docker container | Firecracker | QEMU | Cloud Hypervisor |
+| --- | --- | --- | --- | --- |
+| Own kernel per agent | No (shared host kernel) | Yes | Yes | Yes |
+| Hypervisor attack surface | n/a | Very small | Large | Small |
+| Live host folder mount (virtio-fs) | Yes (bind mount) | No | Yes | Yes |
+| Host control channel with network off | Yes | Yes (vsock) | Yes (vsock) | Yes (vsock) |
 
 ## Features
 
