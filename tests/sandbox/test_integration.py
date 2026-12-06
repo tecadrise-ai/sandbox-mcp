@@ -43,6 +43,9 @@ def harness():
         log_dir=LOG_DIR,
         run_dir="/run/sandbox-mcp-test",
         base_image="/var/lib/sandbox-mcp/base/alpine.ext4",
+        kernel=os.environ.get("SBX_KERNEL", "/opt/sandbox-mcp/bin/vmlinux"),
+        ch_bin=os.environ.get("SBX_CH_BIN", "/opt/sandbox-mcp/bin/cloud-hypervisor"),
+        virtiofsd_bin=os.environ.get("SBX_VIRTIOFSD_BIN", "/opt/sandbox-mcp/bin/virtiofsd"),
         agents_path=os.path.join(HERE, "agents.toml"),
         config_path=os.path.join(HERE, "sandbox-mcp.toml"),
     )

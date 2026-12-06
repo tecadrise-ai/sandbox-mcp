@@ -14,11 +14,8 @@ fi
 "$HOME_DIR/venv/bin/pip" -q install -U pip
 "$HOME_DIR/venv/bin/pip" -q install -r "$SRC/requirements.txt"
 if [[ ! -f /var/lib/sandbox-mcp/base/alpine.ext4 ]]; then
-  if [[ -z ${SBX_BASE_IMAGE:-} || ! -f ${SBX_BASE_IMAGE:-} ]]; then
-    log tests FAILED "base image missing: set SBX_BASE_IMAGE to a prepared Alpine ext4"
-    exit 1
-  fi
-  cp --sparse=always "$SBX_BASE_IMAGE" /var/lib/sandbox-mcp/base/alpine.ext4
+  log tests FAILED "base image missing: run sudo bash build-image.sh"
+  exit 1
 fi
 export PYTHONPATH=$SRC
 export SANDBOX_MCP_HOME=$HOME_DIR

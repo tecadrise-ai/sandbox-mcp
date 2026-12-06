@@ -1,6 +1,28 @@
 const fs = require("fs");
+const net = require("net");
 const path = require("path");
 const { chromium } = require("playwright-core");
+
+function waitCdp(port, ms) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    const once = () => {
+      const s = net.connect({ host: "127.0.0.1", port }, () => {
+        s.end();
+        resolve();
+      });
+      s.on("error", () => {
+        s.destroy();
+        if (Date.now() - t0 > ms) {
+          reject(new Error("chromium CDP 127.0.0.1:" + port + " not ready after " + ms + "ms"));
+          return;
+        }
+        setTimeout(once, 100);
+      });
+    };
+    once();
+  });
+}
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -20,7 +42,8 @@ async function pageOf(browser) {
 async function main() {
   const req = JSON.parse((await readStdin()) || "{}");
   const action = req.browser_action || req.action || "snapshot";
-  const browser = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 45000 });
+  await waitCdp(9222, 30000);
+  const browser = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 15000 });
   const page = await pageOf(browser);
   let result = {};
   if (action === "open") {

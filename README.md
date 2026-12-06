@@ -24,6 +24,7 @@
 - [Security model](#security-model)
 - [Tech stack](#tech-stack)
 - [Install](#install)
+- [Guest image](#guest-image)
 - [Configuration](#configuration)
 - [Usage](#usage)
 - [MCP tools](#mcp-tools)
@@ -161,21 +162,30 @@ Known limit: with network on, a VM can reach private addresses beyond the host, 
 Requirements:
 
 - Linux with KVM (tested on WSL2 Ubuntu with nested KVM)
-- Cloud Hypervisor, virtiofsd and a guest kernel
-- A prepared Alpine ext4 root filesystem with Python 3, Node, Chromium and playwright-core
-- Root, for tap devices and iptables
+- Root, for tap devices, iptables, and the first-time image and hypervisor install
+- `curl`, `sha256sum`, `mkfs.ext4`, `mount`, `chroot`, `tar` on the host (normal on Ubuntu)
 
 ```sh
 git clone https://github.com/tecadrise-ai/sandbox-mcp.git
 cd sandbox-mcp
 
-# as root; only needed the first time, to seed /var/lib/sandbox-mcp/base
-export SBX_BASE_IMAGE=/path/to/alpine.ext4
-bash run-sandbox-mcp.sh        # creates /opt/sandbox-mcp/venv and starts the server
-bash stop-sandbox-mcp.sh       # stops it
+sudo bash fetch-hypervisor.sh   # Cloud Hypervisor, guest kernel, virtiofsd into /opt/sandbox-mcp/bin
+sudo bash build-image.sh        # Alpine guest disk at /var/lib/sandbox-mcp/base/alpine.ext4
+sudo bash run-sandbox-mcp.sh    # venv, config, start the server
+sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
 ```
 
+Point an MCP client at `http://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>` (the token is printed once at register). Stop with `sudo bash stop-sandbox-mcp.sh`.
+
 Runtime state lives in `/var/lib/sandbox-mcp` and `/run/sandbox-mcp`.
+
+## Guest image
+
+`build-image.sh` builds a 4G ext4 disk from the official Alpine 3.21 minirootfs (latest 3.21.x patch, checksum-verified). The guest gets bash, curl, git, Python 3, Node, Chromium, playwright-core 1.52.0, Xvfb, openbox, x11vnc, xdotool, user `agent` (uid 1000), and `/usr/local/bin/start-desktop.sh`.
+
+Rebuild: `sudo FORCE=1 bash build-image.sh`. Write to another path with `OUT=`. Change the Alpine series with `ALPINE_VERSION=3.21`. Extra or fewer apk packages: set `PACKAGES` to a space-separated list before running the script.
+
+Chromium keeps its profile in `/tmp` inside the VM, so cookies and logins reset on every VM start. Files in `/workspace` persist.
 
 ## Configuration
 
@@ -193,7 +203,7 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 Each agent is registered once. Per-agent settings are `workspace`, `vcpu`, `ram_mb`, `vnc_port` and `network`.
 
 ```sh
-PYTHONPATH=. python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
+sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
 ```
 
 The token is printed once; only its sha256 goes into `agents.toml`. In v1 this file is the registry; a product UI is planned to replace it.
@@ -251,6 +261,8 @@ sandbox-mcp/
 │       ├── sbx-agent.py     # guest helper on vsock 5000
 │       └── sbx-browser.js   # Playwright browser driver
 ├── tests/sandbox/       # unit and integration tests
+├── build-image.sh          # Alpine guest disk from official minirootfs
+├── fetch-hypervisor.sh     # Cloud Hypervisor, kernel, virtiofsd into /opt/sandbox-mcp/bin
 ├── run-sandbox-mcp.sh      # install and start
 ├── stop-sandbox-mcp.sh     # stop
 ├── run-tests.sh         # run the test suite (Linux)
@@ -274,7 +286,6 @@ Test logs are written to `tests/sandbox/logs/`.
 ## Roadmap
 
 - Block private address ranges when network is on
-- Script to build the guest image
 - Disk snapshots and restore
 - Idle reaper for unused VMs
 - Outbound domain allowlist

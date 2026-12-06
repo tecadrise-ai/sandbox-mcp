@@ -13,12 +13,8 @@ fi
 "$HOME_DIR/venv/bin/pip" -q install -U pip
 "$HOME_DIR/venv/bin/pip" -q install -r "$SRC/requirements.txt"
 if [[ ! -f /var/lib/sandbox-mcp/base/alpine.ext4 ]]; then
-  src_img=${SBX_BASE_IMAGE:-}
-  if [[ -z $src_img || ! -f $src_img ]]; then
-    log sandbox-mcp FAILED "base image missing: set SBX_BASE_IMAGE to a prepared Alpine ext4"
-    exit 1
-  fi
-  cp --sparse=always "$src_img" /var/lib/sandbox-mcp/base/alpine.ext4
+  log sandbox-mcp FAILED "base image missing: run sudo bash build-image.sh (do not copy a hand-made image)"
+  exit 1
 fi
 if [[ ! -f $HOME_DIR/sandbox-mcp.toml ]]; then
   cp "$SRC/sandbox-mcp.example.toml" "$HOME_DIR/sandbox-mcp.toml"

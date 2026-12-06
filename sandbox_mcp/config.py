@@ -4,7 +4,8 @@ import os
 import tomllib
 from dataclasses import dataclass
 
-_CH = "/opt/kata/bin/" + "cloud-hypervis" + "or"
+_BIN = "/opt/sandbox-mcp/bin"
+_CH = _BIN + "/cloud-hypervisor"
 
 
 @dataclass
@@ -16,9 +17,9 @@ class Config:
     images_dir: str = "/var/lib/sandbox-mcp/images"
     log_dir: str = "/var/lib/sandbox-mcp/log"
     base_image: str = "/var/lib/sandbox-mcp/base/alpine.ext4"
-    kernel: str = "/opt/kata/share/kata-containers/vmlinux-6.18.62-211"
+    kernel: str = _BIN + "/vmlinux"
     ch_bin: str = _CH
-    virtiofsd_bin: str = "/opt/kata/libexec/virtiofsd"
+    virtiofsd_bin: str = _BIN + "/virtiofsd"
     exec_timeout_default_s: int = 60
     exec_timeout_max_s: int = 300
     agents_path: str = ""
