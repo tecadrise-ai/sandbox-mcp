@@ -124,16 +124,20 @@ Inside the guest, `sbx-agent.py` listens on vsock port 5000 and handles `exec`, 
 
 ```mermaid
 flowchart TB
-    subgraph Host
-        S[sandbox-mcp] 
-        T1[tap for VM 1]
-        T2[tap for VM 2]
-    end
     V1[VM 1] --- T1
     V2[VM 2] --- T2
-    T1 -. "dropped" .- T2
-    T1 -. "dropped (except replies)" .-> S
-    T1 -- "NAT, only when network = true" --> I((Internet))
+    subgraph Host
+        T1[tap for VM 1]
+        T2[tap for VM 2]
+        F{{"firewall: VM to VM dropped"}}
+        N[NAT]
+        S[sandbox-mcp]
+    end
+    T1 --> F
+    T2 --> F
+    F -- "only when network = true" --> N
+    F -. "new connections dropped, replies allowed" .-x S
+    N --> I((Internet))
 ```
 
 - **Tenancy** comes from the token, never from a tool argument. A client that sends an `agent_id` has it stripped.
