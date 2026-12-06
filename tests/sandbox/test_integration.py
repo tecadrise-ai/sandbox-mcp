@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import subprocess
+import threading
+import time
+
+import pytest
+import uvicorn
+
+from sandbox_mcp.config import Config
+from sandbox_mcp.registry import get_agent, load_agents, register_agent
+from sandbox_mcp.server import build_app
+from sandbox_mcp.vm import Manager
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WS_A = os.path.join(HERE, "workspaces", "agent-a")
+WS_B = os.path.join(HERE, "workspaces", "agent-b")
+LOG_DIR = os.path.join(HERE, "logs")
+
+
+def _rfb(port: int) -> bytes:
+    s = socket.create_connection(("127.0.0.1", port), 3)
+    data = s.recv(12)
+    s.close()
+    return data
+
+
+@pytest.fixture(scope="module")
+def harness():
+    os.makedirs(WS_A, exist_ok=True)
+    os.makedirs(WS_B, exist_ok=True)
+    os.makedirs(LOG_DIR, exist_ok=True)
+    cfg = Config(
+        listen_host="127.0.0.1",
+        listen_port=8766,
+        max_vms=2,
+        total_ram_mb=2048,
+        images_dir="/var/lib/sandbox-mcp/images",
+        log_dir=LOG_DIR,
+        run_dir="/run/sandbox-mcp-test",
+        base_image="/var/lib/sandbox-mcp/base/alpine.ext4",
+        agents_path=os.path.join(HERE, "agents.toml"),
+        config_path=os.path.join(HERE, "sandbox-mcp.toml"),
+    )
+    os.makedirs(cfg.images_dir, exist_ok=True)
+    os.makedirs(cfg.run_dir, exist_ok=True)
+    tok_a = register_agent(cfg.agents_path, "agent-a", WS_A, cfg.images_dir, ram_mb=768, vnc_port=5910, network=True)
+    tok_b = register_agent(cfg.agents_path, "agent-b", WS_B, cfg.images_dir, ram_mb=768, vnc_port=5911, network=True)
+    mgr = Manager(cfg)
+    app = build_app(cfg, mgr)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", 8766), 0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    yield {"cfg": cfg, "mgr": mgr, "tok_a": tok_a, "tok_b": tok_b}
+    mgr.stop_all()
+    server.should_exit = True
+
+
+async def _call(token: str, tool: str, args: dict):
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    url = "http://127.0.0.1:8766/mcp"
+    timeout = httpx.Timeout(180.0, connect=10.0)
+    headers = {"Authorization": "Bearer %s" % token}
+    async with httpx.AsyncClient(headers=headers, timeout=timeout) as http:
+        async with streamable_http_client(url, http_client=http) as streams:
+            read, write = streams[0], streams[1]
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                return await session.call_tool(tool, args)
+
+
+def _text(result) -> str:
+    parts = []
+    for c in result.content:
+        t = getattr(c, "text", None)
+        if t:
+            parts.append(t)
+        else:
+            parts.append(str(c))
+    return "\n".join(parts)
+
+
+def _obj(result) -> dict:
+    t = _text(result).strip()
+    try:
+        return json.loads(t)
+    except Exception:
+        return {"raw": t}
+
+
+@pytest.mark.asyncio
+async def test_01_start_status(harness):
+    tok_a, tok_b = harness["tok_a"], harness["tok_b"]
+    sa = _obj(await _call(tok_a, "sandbox_start", {}))
+    assert sa.get("ok") and sa.get("running")
+    sb = _obj(await _call(tok_b, "sandbox_start", {}))
+    assert sb.get("ok") and sb.get("running")
+    st_a = _obj(await _call(tok_a, "sandbox_status", {}))
+    st_b = _obj(await _call(tok_b, "sandbox_status", {}))
+    assert st_a.get("running") is True
+    assert st_b.get("running") is True
+    dump = subprocess.check_output(["iptables", "-S"], text=True)
+    dump_nat = subprocess.check_output(["iptables", "-t", "nat", "-S"], text=True)
+    lines = [ln for ln in (dump + dump_nat).splitlines() if "tapsbx" in ln]
+    with open(os.path.join(LOG_DIR, "iptables.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+@pytest.mark.asyncio
+async def test_02_exec(harness):
+    ex = _obj(await _call(harness["tok_a"], "exec", {"cmd": "id; ls /workspace | wc -l"}))
+    assert "agent" in (ex.get("stdout") or "")
+
+
+@pytest.mark.asyncio
+async def test_03_files(harness):
+    wr = _obj(await _call(harness["tok_a"], "write_file", {"path": "from-a.txt", "content": "secret-a"}))
+    assert wr.get("ok")
+    rd = _obj(await _call(harness["tok_a"], "read_file", {"path": "from-a.txt"}))
+    assert "secret-a" in (rd.get("content") or "")
+
+
+@pytest.mark.asyncio
+async def test_04_cross_agent_denial(harness):
+    tok_a, tok_b = harness["tok_a"], harness["tok_b"]
+    rd_b = _obj(await _call(tok_b, "read_file", {"path": "from-a.txt"}))
+    assert "secret-a" not in json.dumps(rd_b)
+    assert not os.path.isfile(os.path.join(WS_B, "from-a.txt"))
+    assert os.path.isfile(os.path.join(WS_A, "from-a.txt"))
+    await _call(tok_b, "sandbox_stop", {"agent_id": "agent-a"})
+    st_a2 = _obj(await _call(tok_a, "sandbox_status", {}))
+    assert st_a2.get("running") is True
+    sb2 = _obj(await _call(tok_b, "sandbox_start", {}))
+    assert sb2.get("ok") and sb2.get("running")
+
+
+@pytest.mark.asyncio
+async def test_05_timeout(harness):
+    to = _obj(await _call(harness["tok_a"], "exec", {"cmd": "sleep 30", "timeout_s": 2}))
+    assert to.get("timed_out") is True
+
+
+@pytest.mark.asyncio
+async def test_06_concurrent_exec(harness):
+    tok_a, tok_b = harness["tok_a"], harness["tok_b"]
+
+    async def sleep_a():
+        return _obj(await _call(tok_a, "exec", {"cmd": "sleep 8", "timeout_s": 20}))
+
+    async def echo_b():
+        t0 = time.time()
+        r = _obj(await _call(tok_b, "exec", {"cmd": "echo hi"}))
+        return r, int((time.time() - t0) * 1000)
+
+    ta = asyncio.create_task(sleep_a())
+    await asyncio.sleep(0.4)
+    rb, ms = await echo_b()
+    sa = await ta
+    with open(os.path.join(LOG_DIR, "f1_timing.txt"), "w", encoding="utf-8") as f:
+        f.write("b_echo_ms=%s a_sleep_ok=%s b_stdout=%s\n" % (ms, sa.get("ok"), (rb.get("stdout") or "").strip()))
+    assert "hi" in (rb.get("stdout") or "")
+    assert ms < 2000, "B exec took %s ms while A slept" % ms
+
+
+@pytest.mark.asyncio
+async def test_07_net_isolation(harness):
+    tok_a = harness["tok_a"]
+    ping = _obj(await _call(tok_a, "exec", {"cmd": "ping -c 1 -W 1 172.16.11.2", "timeout_s": 8}))
+    assert ping.get("exit_code") not in (0,)
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("172.16.10.1", 19999))
+    srv.listen(1)
+    srv.settimeout(1)
+    try:
+        hit = _obj(
+            await _call(
+                tok_a,
+                "exec",
+                {
+                    "cmd": "python3 -c 'import socket;s=socket.socket();s.settimeout(2);"
+                    "print(\"HIT\" if s.connect_ex((\"172.16.10.1\",19999))==0 else \"BLOCKED\")'",
+                    "timeout_s": 10,
+                },
+            )
+        )
+        assert "HIT" not in (hit.get("stdout") or "")
+        assert "BLOCKED" in (hit.get("stdout") or "")
+    finally:
+        srv.close()
+
+    web = _obj(
+        await _call(
+            tok_a,
+            "exec",
+            {"cmd": "curl -sI --max-time 8 https://example.com | head -n 1; echo CURL:$?", "timeout_s": 15},
+        )
+    )
+    wout = (web.get("stdout") or "") + (web.get("stderr") or "")
+    if "CURL:0" not in wout and "HTTP/" not in wout:
+        pytest.skip("WSL has no internet: " + wout[:200])
+
+
+@pytest.mark.asyncio
+async def test_08_browser(harness):
+    tok_a = harness["tok_a"]
+    br = _obj(await _call(tok_a, "browser_open", {"url": "data:text/html,<title>sbx</title><body>hello-sbx</body>"}))
+    assert br.get("ok")
+    sn = _obj(await _call(tok_a, "browser_snapshot", {}))
+    blob = json.dumps(sn).lower()
+    assert "sbx" in blob or "hello-sbx" in blob
+    shot = await _call(tok_a, "screenshot", {})
+    assert any(getattr(c, "data", None) or str(getattr(c, "type", "")).find("image") >= 0 for c in shot.content)
+
+
+@pytest.mark.asyncio
+async def test_09_vnc(harness):
+    assert _rfb(5910).startswith(b"RFB ")
+    assert _rfb(5911).startswith(b"RFB ")
+
+
+@pytest.mark.asyncio
+async def test_10_stop_cleanup(harness):
+    tok_a, tok_b = harness["tok_a"], harness["tok_b"]
+    mgr = harness["mgr"]
+    agents = load_agents(harness["cfg"].agents_path)
+    metrics = {
+        "a": mgr.status(get_agent(agents, "agent-a")),
+        "b": mgr.status(get_agent(agents, "agent-b")),
+    }
+    with open(os.path.join(LOG_DIR, "metrics.txt"), "w", encoding="utf-8") as f:
+        json.dump(metrics, f)
+    await _call(tok_a, "sandbox_stop", {})
+    await _call(tok_b, "sandbox_stop", {})
+    time.sleep(1)
+    assert "agent-a" not in mgr.running
+    assert "agent-b" not in mgr.running
+    out = subprocess.check_output(["ip", "-br", "link"], text=True)
+    assert "tapsbx" not in out

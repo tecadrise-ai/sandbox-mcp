@@ -1,0 +1,267 @@
+<div align="center">
+
+# sandbox-mcp
+
+**One isolated microVM per AI agent: a desktop, a browser and a private workspace, served over MCP.**
+
+![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF)
+![Cloud Hypervisor](https://img.shields.io/badge/VM-Cloud%20Hypervisor-0B7285)
+![KVM](https://img.shields.io/badge/requires-Linux%20%2B%20KVM-FCC624?logo=linux&logoColor=black)
+![Tests](https://img.shields.io/badge/tests-18%20passing-2EA043)
+![License](https://img.shields.io/badge/license-MIT-blue)
+
+</div>
+
+---
+
+## Table of contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Security model](#security-model)
+- [Tech stack](#tech-stack)
+- [Install](#install)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [MCP tools](#mcp-tools)
+- [Project structure](#project-structure)
+- [Testing](#testing)
+- [Roadmap](#roadmap)
+- [License](#license)
+
+## Overview
+
+AI agents that run shell commands and drive a browser should not do it on your own machine. **sandbox-mcp** is a small standalone service that gives every agent its own [Cloud Hypervisor](https://www.cloudhypervisor.org/) virtual machine, with a lightweight desktop, Chromium, and the agent's working folder mounted at `/workspace`.
+
+Agents talk to it through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) over Streamable HTTP. Each request carries a bearer token, and the token alone decides which agent, and therefore which VM, it belongs to. Tools never accept an agent id, so one agent cannot address another agent's sandbox.
+
+| Problem | How sandbox-mcp handles it |
+| --- | --- |
+| Agent commands run with your user's rights | Commands run as an unprivileged user inside a KVM microVM |
+| Agents can see each other's files | Each VM only mounts its own workspace through virtio-fs |
+| A busy agent blocks the others | Blocking VM calls run off the event loop, so agents stay independent |
+| Network access is all or nothing at host level | Network is a per-agent switch; with it off the VM has no NIC at all |
+| Hard to see what an agent did | Every tool call is written to a timestamped audit log |
+
+## Features
+
+- **One VM per agent** using Cloud Hypervisor, booted on demand and idempotent on restart
+- **Desktop and browser** in every VM: Chromium driven through Playwright over CDP, plus a VNC view bound to `127.0.0.1` only
+- **Workspace mount**: the agent's folder appears at `/workspace` through virtio-fs
+- **Host control over virtio-vsock**, so control keeps working when guest networking is off
+- **Optional network** per agent: its own tap device and NAT, with VM-to-VM and VM-to-host traffic dropped
+- **Token tenancy**: tokens are printed once at registration and only their sha256 is stored
+- **Limits**: max VMs, total RAM budget, per-agent vCPU and RAM, clamped exec timeouts, capped output sizes
+- **Audit log** in `[YYYY-MM-DD HH:MM:SS.mmm | step | STATUS]:` format; file contents are logged by length only
+- **Tests**: unit tests without VMs and named integration tests that boot real VMs
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A1[Agent A<br/>MCP client] -- "HTTP + Bearer token A" --> S
+    A2[Agent B<br/>MCP client] -- "HTTP + Bearer token B" --> S
+    S["sandbox-mcp<br/>(127.0.0.1, MCP server)"] --> R[(agents.toml<br/>token sha256 to agent)]
+    S --> L[[audit log]]
+    S -- "spawn / stop" --> VA
+    S -- "spawn / stop" --> VB
+    subgraph VA[VM for agent A]
+        GA[sbx-agent.py<br/>vsock 5000] --- CA[Chromium + desktop]
+        WA[/workspace/]
+    end
+    subgraph VB[VM for agent B]
+        GB[sbx-agent.py<br/>vsock 5000] --- CB[Chromium + desktop]
+        WB[/workspace/]
+    end
+    FA[(agent A folder)] -. virtio-fs .-> WA
+    FB[(agent B folder)] -. virtio-fs .-> WB
+```
+
+How one tool call flows:
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant S as sandbox-mcp
+    participant V as Cloud Hypervisor VM
+    participant G as sbx-agent.py (guest)
+    C->>S: exec {cmd} + Bearer token
+    S->>S: sha256(token) to agent id, check limits
+    S->>V: CONNECT 5000 over vsock socket
+    V->>G: JSON line {op: exec, cmd}
+    G->>G: run as user "agent" in /workspace, with timeout
+    G-->>S: {exit_code, stdout, stderr}
+    S->>S: write audit line
+    S-->>C: tool result
+```
+
+Inside the guest, `sbx-agent.py` listens on vsock port 5000 and handles `exec`, `read_file`, `write_file` and `browser` requests. VNC is spliced from a host port on `127.0.0.1` to vsock port 5900.
+
+## Security model
+
+```mermaid
+flowchart TB
+    subgraph Host
+        S[sandbox-mcp] 
+        T1[tap for VM 1]
+        T2[tap for VM 2]
+    end
+    V1[VM 1] --- T1
+    V2[VM 2] --- T2
+    T1 -. "dropped" .- T2
+    T1 -. "dropped (except replies)" .-> S
+    T1 -- "NAT, only when network = true" --> I((Internet))
+```
+
+- **Tenancy** comes from the token, never from a tool argument. A client that sends an `agent_id` has it stripped.
+- **Paths** are resolved inside `/workspace`; anything that escapes is rejected.
+- **Network off** (the default) means the VM gets no network device, only vsock.
+- **Network on** gives the VM its own tap and subnet. Traffic between VMs and new connections into the host are dropped; outbound traffic is NAT'ed.
+- **VNC** listens on loopback only.
+- **Logs** never contain tokens or file contents.
+
+Known limit: with network on, a VM can reach private addresses beyond the host, such as your LAN, through NAT. Blocking private ranges is on the roadmap.
+
+## Tech stack
+
+| Layer | Technology |
+| --- | --- |
+| Hypervisor | Cloud Hypervisor on KVM |
+| Shared folders | virtiofsd (virtio-fs) |
+| Host and guest control | virtio-vsock, JSON lines |
+| MCP server | Python 3.12, `mcp` SDK 1.25 (Streamable HTTP), Starlette, Uvicorn |
+| Guest image | Alpine Linux, Python 3, Node 22, Chromium, playwright-core |
+| Networking | Linux tap devices, iptables NAT and drop rules |
+| Tests | pytest, pytest-asyncio, httpx |
+
+## Install
+
+Requirements:
+
+- Linux with KVM (tested on WSL2 Ubuntu with nested KVM)
+- Cloud Hypervisor, virtiofsd and a guest kernel
+- A prepared Alpine ext4 root filesystem with Python 3, Node, Chromium and playwright-core
+- Root, for tap devices and iptables
+
+```sh
+git clone https://github.com/tecadrise-ai/sandbox-mcp.git
+cd sandbox-mcp
+
+# as root; only needed the first time, to seed /var/lib/sandbox-mcp/base
+export SBX_BASE_IMAGE=/path/to/alpine.ext4
+bash run-sandbox-mcp.sh        # creates /opt/sandbox-mcp/venv and starts the server
+bash stop-sandbox-mcp.sh       # stops it
+```
+
+Runtime state lives in `/var/lib/sandbox-mcp` and `/run/sandbox-mcp`.
+
+## Configuration
+
+Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
+
+| Key | Meaning |
+| --- | --- |
+| `listen_host`, `listen_port` | Bind address; keep `127.0.0.1` |
+| `max_vms`, `total_ram_mb` | Admission limits for all VMs together |
+| `images_dir` | Per-agent sparse disk copies |
+| `log_dir` | Audit logs, `audit-YYYY-MM-DD.log` |
+| `base_image`, `kernel`, `ch_bin`, `virtiofsd_bin` | Image and hypervisor paths |
+| `exec_timeout_default_s`, `exec_timeout_max_s` | Exec time limits |
+
+Each agent is registered once. Per-agent settings are `workspace`, `vcpu`, `ram_mb`, `vnc_port` and `network`.
+
+```sh
+PYTHONPATH=. python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
+```
+
+The token is printed once; only its sha256 goes into `agents.toml`. In v1 this file is the registry; a product UI is planned to replace it.
+
+## Usage
+
+Point any MCP client at `http://127.0.0.1:<listen_port>/mcp` with the header `Authorization: Bearer <token>`.
+
+```json
+{
+  "mcpServers": {
+    "sandbox": {
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+A typical session: `sandbox_start`, then `exec`, `read_file`, `write_file` and the browser tools, then `sandbox_stop`.
+
+## MCP tools
+
+| Tool | What it does |
+| --- | --- |
+| `sandbox_start` | Boot the VM (idempotent) and wait until the guest helper is ready |
+| `sandbox_stop` | Stop the VM, virtiofsd, the VNC forwarder and the tap |
+| `sandbox_status` | Running state, pid, uptime, vCPU, RAM, RSS, VNC address, network |
+| `exec` | Run a command as the unprivileged guest user in `/workspace` |
+| `read_file`, `write_file` | Files relative to `/workspace` |
+| `browser_open`, `browser_click`, `browser_type` | Drive Chromium through Playwright |
+| `browser_snapshot` | URL, title and visible text (8 KB) |
+| `screenshot` | PNG returned as an MCP image and saved under `/workspace/.sbx/screens/` |
+
+Output is capped at 64 KB per stream and 1 MB per file. Exec timeouts kill the whole process group.
+
+## Project structure
+
+```text
+sandbox-mcp/
+├── sandbox_mcp/
+│   ├── server.py        # MCP server, auth middleware, tools
+│   ├── vm.py            # VM lifecycle, virtiofsd, tap and iptables
+│   ├── vsock.py         # host side of the vsock channel
+│   ├── registry.py      # agents.toml, token hashing
+│   ├── register.py      # register CLI
+│   ├── config.py        # sandbox-mcp.toml loader
+│   ├── limits.py        # admission and timeout limits
+│   ├── paths.py         # workspace path guard
+│   ├── audit.py         # audit log
+│   ├── logutil.py       # timestamped log lines
+│   ├── inject.py        # copies guest helpers into the agent disk image
+│   └── guest/
+│       ├── init.sh          # guest init
+│       ├── sbx-agent.py     # guest helper on vsock 5000
+│       └── sbx-browser.js   # Playwright browser driver
+├── tests/sandbox/       # unit and integration tests
+├── run-sandbox-mcp.sh      # install and start
+├── stop-sandbox-mcp.sh     # stop
+├── run-tests.sh         # run the test suite (Linux)
+├── run_all_tests.bat    # run the test suite through WSL (Windows)
+├── sandbox-mcp.example.toml
+└── requirements.txt
+```
+
+## Testing
+
+```sh
+sudo bash run-tests.sh          # Linux
+run_all_tests.bat               # Windows, through WSL
+```
+
+- **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits.
+- **Integration tests** (real VMs): start and status, exec, files, cross-agent denial, exec timeout, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser, VNC handshake, and cleanup with no VMs, taps or firewall rules left behind.
+
+Test logs are written to `tests/sandbox/logs/`.
+
+## Roadmap
+
+- Block private address ranges when network is on
+- Script to build the guest image
+- Disk snapshots and restore
+- Idle reaper for unused VMs
+- Outbound domain allowlist
+- Secrets injection into the guest
+- Metrics endpoint
+- VNC passwords
+
+## License
+
+[MIT](LICENSE)

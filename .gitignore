@@ -1,0 +1,15 @@
+sandbox-mcp.toml
+agents.toml
+tests/sandbox/logs/
+tests/sandbox/.tokens
+tests/sandbox/agents.toml
+tests/sandbox/sandbox-mcp.toml
+tests/sandbox/workspaces/**
+!tests/sandbox/workspaces/**/.keep
+*.bak
+*.bak_*
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+coding_todo.md

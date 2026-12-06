@@ -1,0 +1,12 @@
+listen_host = "127.0.0.1"
+listen_port = 8765
+max_vms = 4
+total_ram_mb = 4096
+images_dir = "/var/lib/sandbox-mcp/images"
+log_dir = "/var/lib/sandbox-mcp/log"
+base_image = "/var/lib/sandbox-mcp/base/alpine.ext4"
+kernel = "/opt/kata/share/kata-containers/vmlinux-6.18.62-211"
+ch_bin = "/opt/kata/bin/cloud-hypervisor"
+virtiofsd_bin = "/opt/kata/libexec/virtiofsd"
+exec_timeout_default_s = 60
+exec_timeout_max_s = 300

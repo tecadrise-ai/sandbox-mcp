@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import tomllib
+from dataclasses import dataclass, asdict
+
+from sandbox_mcp.logutil import log
+
+
+@dataclass
+class Agent:
+    agent_id: str
+    token_sha256: str
+    workspace: str
+    image: str = ""
+    vcpu: int = 2
+    ram_mb: int = 768
+    vnc_port: int = 5910
+    network: bool = False
+
+
+def _dump_agents(agents: list[Agent]) -> str:
+    parts = []
+    for a in agents:
+        parts.append("[[agents]]")
+        parts.append('agent_id = %s' % _toml_str(a.agent_id))
+        parts.append("token_sha256 = %s" % _toml_str(a.token_sha256))
+        parts.append("workspace = %s" % _toml_str(a.workspace))
+        parts.append("image = %s" % _toml_str(a.image))
+        parts.append("vcpu = %s" % int(a.vcpu))
+        parts.append("ram_mb = %s" % int(a.ram_mb))
+        parts.append("vnc_port = %s" % int(a.vnc_port))
+        parts.append("network = %s" % ("true" if a.network else "false"))
+        parts.append("")
+    return "\n".join(parts)
+
+
+def _toml_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def load_agents(path: str) -> list[Agent]:
+    if not os.path.isfile(path):
+        return []
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    out = []
+    for row in data.get("agents") or []:
+        out.append(
+            Agent(
+                agent_id=str(row["agent_id"]),
+                token_sha256=str(row["token_sha256"]).lower(),
+                workspace=str(row["workspace"]),
+                image=str(row.get("image") or ""),
+                vcpu=int(row.get("vcpu") or 2),
+                ram_mb=int(row.get("ram_mb") or 768),
+                vnc_port=int(row.get("vnc_port") or 5910),
+                network=bool(row.get("network")),
+            )
+        )
+    return out
+
+
+def save_agents(path: str, agents: list[Agent]) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(_dump_agents(agents))
+    os.replace(tmp, path)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def agent_for_token(agents: list[Agent], token: str) -> Agent | None:
+    h = hash_token(token)
+    for a in agents:
+        if a.token_sha256.lower() == h:
+            return a
+    return None
+
+
+def get_agent(agents: list[Agent], agent_id: str) -> Agent | None:
+    for a in agents:
+        if a.agent_id == agent_id:
+            return a
+    return None
+
+
+_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def register_agent(
+    path: str,
+    agent_id: str,
+    workspace: str,
+    images_dir: str,
+    vcpu: int = 2,
+    ram_mb: int = 768,
+    vnc_port: int = 5910,
+    network: bool = False,
+    image: str = "",
+) -> str:
+    if not _ID_RE.match(agent_id):
+        raise ValueError("invalid agent_id")
+    if not os.path.isdir(workspace):
+        raise ValueError("workspace does not exist")
+    agents = load_agents(path)
+    token = secrets.token_urlsafe(32)
+    rec = Agent(
+        agent_id=agent_id,
+        token_sha256=hash_token(token),
+        workspace=os.path.abspath(workspace),
+        image=image or os.path.join(images_dir, agent_id + ".ext4"),
+        vcpu=vcpu,
+        ram_mb=ram_mb,
+        vnc_port=vnc_port,
+        network=network,
+    )
+    agents = [a for a in agents if a.agent_id != agent_id]
+    agents.append(rec)
+    save_agents(path, agents)
+    log("register", "DONE", "agent_id=%s workspace=%s" % (agent_id, rec.workspace))
+    return token
