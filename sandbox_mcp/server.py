@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.utilities.types import Image
 
 from sandbox_mcp.audit import audit
@@ -102,6 +103,18 @@ async def _in_thread(fn, *args, **kwargs):
     return await asyncio.to_thread(fn, *args, **kwargs)
 
 
+def _fail(msg: str) -> None:
+    raise ToolError(msg)
+
+
+def _helper_ok(resp: dict, timed_out_is_error: bool = False) -> dict:
+    if not resp.get("ok"):
+        _fail(str(resp.get("error") or "tool failed"))
+    if timed_out_is_error and resp.get("timed_out"):
+        _fail("exec timed out")
+    return resp
+
+
 @mcp.tool()
 async def sandbox_start() -> dict:
     agent = _agent()
@@ -110,27 +123,44 @@ async def sandbox_start() -> dict:
         out = await _in_thread(get_mgr().start, agent)
         audit(get_cfg().log_dir, agent.agent_id, "sandbox_start", {}, "ok", int((time.time() - t0) * 1000))
         return {"ok": True, **out}
+    except ToolError:
+        raise
     except Exception as e:
         audit(get_cfg().log_dir, agent.agent_id, "sandbox_start", {}, "error", int((time.time() - t0) * 1000))
-        return {"ok": False, "error": str(e)}
+        _fail(str(e))
+        raise
 
 
 @mcp.tool()
 async def sandbox_stop() -> dict:
     agent = _agent()
     t0 = time.time()
-    out = await _in_thread(get_mgr().stop, agent.agent_id)
-    audit(get_cfg().log_dir, agent.agent_id, "sandbox_stop", {}, "ok", int((time.time() - t0) * 1000))
-    return {"ok": True, **out}
+    try:
+        out = await _in_thread(get_mgr().stop, agent.agent_id)
+        audit(get_cfg().log_dir, agent.agent_id, "sandbox_stop", {}, "ok", int((time.time() - t0) * 1000))
+        return {"ok": True, **out}
+    except ToolError:
+        raise
+    except Exception as e:
+        audit(get_cfg().log_dir, agent.agent_id, "sandbox_stop", {}, "error", int((time.time() - t0) * 1000))
+        _fail(str(e))
+        raise
 
 
 @mcp.tool()
 async def sandbox_status() -> dict:
     agent = _agent()
     t0 = time.time()
-    out = await _in_thread(get_mgr().status, agent)
-    audit(get_cfg().log_dir, agent.agent_id, "sandbox_status", {}, "ok", int((time.time() - t0) * 1000))
-    return {"ok": True, **out}
+    try:
+        out = await _in_thread(get_mgr().status, agent)
+        audit(get_cfg().log_dir, agent.agent_id, "sandbox_status", {}, "ok", int((time.time() - t0) * 1000))
+        return {"ok": True, **out}
+    except ToolError:
+        raise
+    except Exception as e:
+        audit(get_cfg().log_dir, agent.agent_id, "sandbox_status", {}, "error", int((time.time() - t0) * 1000))
+        _fail(str(e))
+        raise
 
 
 @mcp.tool()
@@ -150,11 +180,17 @@ async def exec(cmd: str, timeout_s: int | None = None, cwd: str | None = None) -
 
     try:
         resp = await _in_thread(_do)
-        audit(cfg.log_dir, agent.agent_id, "exec", args, "ok" if resp.get("ok") else "error", int((time.time() - t0) * 1000))
+        if not resp.get("ok") or resp.get("timed_out"):
+            audit(cfg.log_dir, agent.agent_id, "exec", args, "error", int((time.time() - t0) * 1000))
+            _helper_ok(resp, timed_out_is_error=True)
+        audit(cfg.log_dir, agent.agent_id, "exec", args, "ok", int((time.time() - t0) * 1000))
         return resp
+    except ToolError:
+        raise
     except Exception as e:
         audit(cfg.log_dir, agent.agent_id, "exec", args, "error", int((time.time() - t0) * 1000))
-        return {"ok": False, "error": str(e)}
+        _fail(str(e))
+        raise
 
 
 @mcp.tool()
@@ -170,11 +206,17 @@ async def read_file(path: str) -> dict:
             )
 
         resp = await _in_thread(_do)
-        audit(get_cfg().log_dir, agent.agent_id, "read_file", {"path": path}, "ok" if resp.get("ok") else "error", int((time.time() - t0) * 1000))
+        if not resp.get("ok"):
+            audit(get_cfg().log_dir, agent.agent_id, "read_file", {"path": path}, "error", int((time.time() - t0) * 1000))
+            _helper_ok(resp)
+        audit(get_cfg().log_dir, agent.agent_id, "read_file", {"path": path}, "ok", int((time.time() - t0) * 1000))
         return resp
+    except ToolError:
+        raise
     except Exception as e:
         audit(get_cfg().log_dir, agent.agent_id, "read_file", {"path": path}, "error", int((time.time() - t0) * 1000))
-        return {"ok": False, "error": str(e)}
+        _fail(str(e))
+        raise
 
 
 @mcp.tool()
@@ -192,18 +234,31 @@ async def write_file(path: str, content: str) -> dict:
             )
 
         resp = await _in_thread(_do)
+        if not resp.get("ok"):
+            audit(
+                get_cfg().log_dir,
+                agent.agent_id,
+                "write_file",
+                {"path": path, "content": content},
+                "error",
+                int((time.time() - t0) * 1000),
+            )
+            _helper_ok(resp)
         audit(
             get_cfg().log_dir,
             agent.agent_id,
             "write_file",
             {"path": path, "content": content},
-            "ok" if resp.get("ok") else "error",
+            "ok",
             int((time.time() - t0) * 1000),
         )
         return resp
+    except ToolError:
+        raise
     except Exception as e:
         audit(get_cfg().log_dir, agent.agent_id, "write_file", {"path": path}, "error", int((time.time() - t0) * 1000))
-        return {"ok": False, "error": str(e)}
+        _fail(str(e))
+        raise
 
 
 async def _browser(agent: Agent, browser_action: str, extra: dict) -> dict:
@@ -215,18 +270,31 @@ async def _browser(agent: Agent, browser_action: str, extra: dict) -> dict:
 
     try:
         resp = await _in_thread(_do)
+        if not resp.get("ok"):
+            audit(
+                get_cfg().log_dir,
+                agent.agent_id,
+                "browser_" + browser_action,
+                extra,
+                "error",
+                int((time.time() - t0) * 1000),
+            )
+            _helper_ok(resp)
         audit(
             get_cfg().log_dir,
             agent.agent_id,
             "browser_" + browser_action,
             extra,
-            "ok" if resp.get("ok") else "error",
+            "ok",
             int((time.time() - t0) * 1000),
         )
         return resp
+    except ToolError:
+        raise
     except Exception as e:
         audit(get_cfg().log_dir, agent.agent_id, "browser_" + browser_action, extra, "error", int((time.time() - t0) * 1000))
-        return {"ok": False, "error": str(e)}
+        _fail(str(e))
+        raise
 
 
 @mcp.tool()
@@ -252,15 +320,20 @@ async def browser_snapshot() -> dict:
 @mcp.tool()
 async def screenshot():
     resp = await _browser(_agent(), "screenshot", {})
-    if not resp.get("ok"):
-        return resp
     b64 = resp.pop("png_b64", None)
     if not b64:
-        return resp
+        _fail("screenshot returned no image")
     import base64
 
     png = base64.b64decode(b64)
-    return [Image(data=png, format="png"), "saved %s" % resp.get("path", "")]
+    notes = []
+    saved = resp.get("path") or ""
+    if saved:
+        notes.append("saved %s" % saved)
+    warn = resp.get("warning") or ""
+    if warn:
+        notes.append(warn)
+    return [Image(data=png, format="png"), " ".join(notes)] if notes else Image(data=png, format="png")
 
 
 def build_app(cfg: Config | None = None, mgr: Manager | None = None):

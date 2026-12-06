@@ -229,6 +229,8 @@ Point any MCP client at `http://127.0.0.1:<listen_port>/mcp` with the header `Au
 
 A typical session: `sandbox_start`, then `exec`, `read_file`, `write_file` and the browser tools, then `sandbox_stop`.
 
+The guest browser runs as uid 1000. If the host workspace is not writable by that user, `screenshot` still returns the PNG to the client but cannot save a copy under `/workspace/.sbx/screens`. Register logs a warning in that case; the service does not change workspace permissions.
+
 ## MCP tools
 
 | Tool | What it does |
@@ -240,7 +242,7 @@ A typical session: `sandbox_start`, then `exec`, `read_file`, `write_file` and t
 | `read_file`, `write_file` | Files relative to `/workspace` |
 | `browser_open`, `browser_click`, `browser_type` | Drive Chromium through Playwright |
 | `browser_snapshot` | URL, title and visible text (8 KB) |
-| `screenshot` | PNG returned as an MCP image and saved under `/workspace/.sbx/screens/` |
+| `screenshot` | PNG returned as an MCP image; a copy is saved under `/workspace/.sbx/screens/` when the workspace is writable by uid 1000 |
 
 Output is capped at 64 KB per stream and 1 MB per file. Exec timeouts kill the whole process group.
 
@@ -282,8 +284,8 @@ sudo bash run-tests.sh          # Linux
 run_all_tests.bat               # Windows, through WSL
 ```
 
-- **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits.
-- **Integration tests** (real VMs): start and status, exec, files, cross-agent denial, exec timeout, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser, VNC handshake, and cleanup with no VMs, taps or firewall rules left behind.
+- **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits, failed tools raise `ToolError`, register warns when the workspace is not writable by uid 1000.
+- **Integration tests** (real VMs): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, and cleanup with no VMs, taps or firewall rules left behind.
 
 Test logs are written to `tests/sandbox/logs/`.
 

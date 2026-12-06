@@ -94,6 +94,21 @@ def get_agent(agents: list[Agent], agent_id: str) -> Agent | None:
 _ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
+def _writable_by_uid_1000(path: str) -> bool:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    mode = st.st_mode
+    if st.st_uid == 1000 and mode & 0o200:
+        return True
+    if st.st_gid == 1000 and mode & 0o020:
+        return True
+    if mode & 0o002:
+        return True
+    return False
+
+
 def register_agent(
     path: str,
     agent_id: str,
@@ -109,6 +124,12 @@ def register_agent(
         raise ValueError("invalid agent_id")
     if not os.path.isdir(workspace):
         raise ValueError("workspace does not exist")
+    if not _writable_by_uid_1000(workspace):
+        log(
+            "register",
+            "DONE",
+            "warning: workspace is not writable by uid 1000; screenshot copies under /workspace/.sbx/screens will fail (the PNG is still returned)",
+        )
     agents = load_agents(path)
     token = secrets.token_urlsafe(32)
     rec = Agent(

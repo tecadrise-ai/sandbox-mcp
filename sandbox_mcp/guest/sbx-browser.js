@@ -39,50 +39,80 @@ async function pageOf(browser) {
   return page;
 }
 
-async function main() {
-  const req = JSON.parse((await readStdin()) || "{}");
-  const action = req.browser_action || req.action || "snapshot";
-  await waitCdp(9222, 30000);
-  const browser = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 15000 });
-  const page = await pageOf(browser);
-  let result = {};
-  if (action === "open") {
-    await page.goto(req.url || "about:blank", { waitUntil: "domcontentloaded", timeout: 30000 });
-    result = { url: page.url(), title: await page.title() };
-  } else if (action === "click") {
-    await page.click(req.selector, { timeout: 15000 });
-    result = { url: page.url(), title: await page.title() };
-  } else if (action === "type") {
-    await page.fill(req.selector, req.text || "", { timeout: 15000 });
-    result = { url: page.url(), title: await page.title() };
-  } else if (action === "snapshot") {
-    const text = (await page.innerText("body").catch(() => "")) || "";
-    result = {
-      url: page.url(),
-      title: await page.title(),
-      text: text.slice(0, 8 * 1024),
-    };
-  } else if (action === "screenshot") {
-    const png = await page.screenshot({ type: "png", fullPage: false });
-    const dir = "/workspace/.sbx/screens";
-    fs.mkdirSync(dir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const file = path.join(dir, stamp + ".png");
-    fs.writeFileSync(file, png);
-    result = {
-      url: page.url(),
-      title: await page.title(),
-      path: file,
-      png_b64: png.toString("base64"),
-    };
-  } else {
-    throw new Error("unknown browser action " + action);
-  }
-  console.log(JSON.stringify(result));
-  process.exit(0);
+function flushExit(stream, text, code) {
+  const payload = text.endsWith("\n") ? text : text + "\n";
+  stream.write(payload, () => {
+    process.exit(code);
+  });
 }
 
-main().catch((e) => {
-  console.error(e && e.message ? e.message : String(e));
-  process.exit(1);
-});
+async function closeBrowser(browser) {
+  if (!browser) {
+    return;
+  }
+  try {
+    await browser.close();
+  } catch (e) {}
+}
+
+async function main() {
+  let browser;
+  try {
+    const req = JSON.parse((await readStdin()) || "{}");
+    const action = req.browser_action || req.action || "snapshot";
+    await waitCdp(9222, 30000);
+    browser = await chromium.connectOverCDP("http://127.0.0.1:9222", { timeout: 15000 });
+    const page = await pageOf(browser);
+    let result = {};
+    if (action === "open") {
+      await page.goto(req.url || "about:blank", { waitUntil: "domcontentloaded", timeout: 30000 });
+      result = { url: page.url(), title: await page.title() };
+    } else if (action === "click") {
+      await page.click(req.selector, { timeout: 15000 });
+      result = { url: page.url(), title: await page.title() };
+    } else if (action === "type") {
+      await page.fill(req.selector, req.text || "", { timeout: 15000 });
+      result = { url: page.url(), title: await page.title() };
+    } else if (action === "snapshot") {
+      const text = (await page.innerText("body").catch(() => "")) || "";
+      result = {
+        url: page.url(),
+        title: await page.title(),
+        text: text.slice(0, 8 * 1024),
+      };
+    } else if (action === "screenshot") {
+      const png = await page.screenshot({ type: "png", fullPage: false });
+      let saved = "";
+      let warning = "";
+      try {
+        const dir = "/workspace/.sbx/screens";
+        fs.mkdirSync(dir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const file = path.join(dir, stamp + ".png");
+        fs.writeFileSync(file, png);
+        saved = file;
+      } catch (e) {
+        warning =
+          "could not save screenshot to /workspace/.sbx/screens: " +
+          (e && e.message ? e.message : String(e));
+      }
+      result = {
+        url: page.url(),
+        title: await page.title(),
+        path: saved,
+        warning: warning,
+        png_b64: png.toString("base64"),
+      };
+    } else {
+      throw new Error("unknown browser action " + action);
+    }
+    await closeBrowser(browser);
+    flushExit(process.stdout, JSON.stringify(result), 0);
+  } catch (e) {
+    await closeBrowser(browser);
+    const msg = e && e.message ? e.message : String(e);
+    flushExit(process.stderr, msg, 1);
+  }
+}
+
+main();

@@ -152,8 +152,10 @@ async def test_04_cross_agent_denial(harness):
 
 @pytest.mark.asyncio
 async def test_05_timeout(harness):
-    to = _obj(await _call(harness["tok_a"], "exec", {"cmd": "sleep 30", "timeout_s": 2}))
-    assert to.get("timed_out") is True
+    to = await _call(harness["tok_a"], "exec", {"cmd": "sleep 30", "timeout_s": 2})
+    assert to.isError
+    blob = _text(to).lower()
+    assert "timed out" in blob or "timeout" in blob
 
 
 @pytest.mark.asyncio
@@ -218,6 +220,19 @@ async def test_07_net_isolation(harness):
         pytest.skip("WSL has no internet: " + wout[:200])
 
 
+def _has_image(result) -> bool:
+    for c in result.content:
+        if getattr(c, "data", None):
+            return True
+        t = str(getattr(c, "type", "") or "")
+        if "image" in t.lower():
+            return True
+        mt = str(getattr(c, "mimeType", None) or getattr(c, "mime_type", None) or "")
+        if "image" in mt.lower():
+            return True
+    return False
+
+
 @pytest.mark.asyncio
 async def test_08_browser(harness):
     tok_a = harness["tok_a"]
@@ -227,7 +242,109 @@ async def test_08_browser(harness):
     blob = json.dumps(sn).lower()
     assert "sbx" in blob or "hello-sbx" in blob
     shot = await _call(tok_a, "screenshot", {})
-    assert any(getattr(c, "data", None) or str(getattr(c, "type", "")).find("image") >= 0 for c in shot.content)
+    assert not shot.isError
+    assert _has_image(shot)
+
+    page = (
+        "data:text/html,<body><input id=n><button id=go "
+        "onclick=\"document.getElementById('out').textContent=document.getElementById('n').value\">"
+        "go</button><div id=out></div></body>"
+    )
+    opened = _obj(await _call(tok_a, "browser_open", {"url": page}))
+    assert opened.get("ok")
+    typed = _obj(await _call(tok_a, "browser_type", {"selector": "#n", "text": "typed-xyz"}))
+    assert typed.get("ok")
+    clicked = _obj(await _call(tok_a, "browser_click", {"selector": "#go"}))
+    assert clicked.get("ok")
+    sn2 = _obj(await _call(tok_a, "browser_snapshot", {}))
+    assert "typed-xyz" in json.dumps(sn2).lower()
+
+    screens = os.path.join(WS_A, ".sbx", "screens")
+    if os.path.isdir(screens):
+        for name in os.listdir(screens):
+            p = os.path.join(screens, name)
+            if os.path.isfile(p):
+                os.remove(p)
+        os.rmdir(screens)
+    os.makedirs(os.path.join(WS_A, ".sbx"), exist_ok=True)
+    with open(screens, "w", encoding="utf-8") as f:
+        f.write("not-a-dir")
+    shot2 = await _call(tok_a, "screenshot", {})
+    assert not shot2.isError
+    assert _has_image(shot2)
+    assert "could not save" in _text(shot2).lower() or "not a directory" in _text(shot2).lower() or ".sbx" in _text(shot2)
+
+    bad = await _call(tok_a, "browser_click", {"selector": "#no-such-element"})
+    assert bad.isError
+    assert len(_text(bad)) > 0
+
+
+def _png_bytes(result) -> bytes:
+    import base64
+
+    for c in result.content:
+        data = getattr(c, "data", None)
+        if not data:
+            continue
+        if isinstance(data, (bytes, bytearray)):
+            raw = bytes(data)
+        else:
+            raw = base64.b64decode(data)
+        if raw.startswith(b"\x89PNG"):
+            return raw
+        try:
+            raw2 = base64.b64decode(raw)
+            if raw2.startswith(b"\x89PNG"):
+                return raw2
+        except Exception:
+            pass
+        return raw
+    return b""
+
+
+@pytest.mark.asyncio
+async def test_08b_large_screenshot_and_snapshot(harness):
+    tok_a = harness["tok_a"]
+    html = (
+        "<!doctype html><title>bigshot</title>"
+        "<body style='margin:0'><canvas id=c width=1280 height=800></canvas><script>"
+        "var c=document.getElementById('c');var g=c.getContext('2d');"
+        "var im=g.createImageData(1280,800);"
+        "for(var i=0;i<im.data.length;i+=4){"
+        "im.data[i]=Math.random()*255;im.data[i+1]=Math.random()*255;"
+        "im.data[i+2]=Math.random()*255;im.data[i+3]=255;"
+        "}"
+        "g.putImageData(im,0,0);document.title='bigshot-ready';</script></body>"
+    )
+    wr = _obj(await _call(tok_a, "write_file", {"path": "bigshot.html", "content": html}))
+    assert wr.get("ok")
+    opened = await _call(tok_a, "browser_open", {"url": "data:text/html," + html})
+    assert not opened.isError
+    st = _obj(await _call(tok_a, "browser_snapshot", {}))
+    assert "bigshot" in json.dumps(st).lower()
+    shot = await _call(tok_a, "screenshot", {})
+    assert not shot.isError
+    assert _has_image(shot)
+    png = _png_bytes(shot)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert len(png) > 200 * 1024, "png was %s bytes" % len(png)
+
+    html2 = (
+        "<!doctype html><title>bigtext</title><body><div id=t></div><script>"
+        "document.getElementById('t').textContent='x'.repeat(70000);"
+        "</script></body>"
+    )
+    wr2 = _obj(await _call(tok_a, "write_file", {"path": "bigtext.html", "content": html2}))
+    assert wr2.get("ok")
+    opened2 = await _call(tok_a, "browser_open", {"url": "data:text/html," + html2})
+    assert not opened2.isError
+    sn = await _call(tok_a, "browser_snapshot", {})
+    assert not sn.isError
+    obj = _obj(sn)
+    assert "raw" not in obj
+    text = obj.get("text") or ""
+    assert len(text) <= 8 * 1024
+    assert len(text) > 100
 
 
 @pytest.mark.asyncio

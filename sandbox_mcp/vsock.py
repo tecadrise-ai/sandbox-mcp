@@ -44,7 +44,7 @@ def call_helper(uds_path: str, req: dict, timeout: float = 60.0) -> dict:
             if not chunk:
                 break
             buf += chunk
-            if len(buf) > 2 * 1024 * 1024:
+            if len(buf) > 8 * 1024 * 1024:
                 raise RuntimeError("helper response too large")
         if b"\n" not in buf:
             raise RuntimeError("helper closed without response")

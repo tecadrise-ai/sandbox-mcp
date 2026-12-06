@@ -10,7 +10,9 @@ from sandbox_mcp.config import Config
 from sandbox_mcp.limits import can_start, clamp_timeout
 from sandbox_mcp.paths import resolve_in_workspace
 from sandbox_mcp.registry import Agent, register_agent, load_agents, agent_for_token
-from sandbox_mcp.server import build_app, current_agent, sandbox_stop, sandbox_start, write_file, mcp
+from mcp.server.fastmcp.exceptions import ToolError
+
+from sandbox_mcp.server import build_app, current_agent, sandbox_stop, sandbox_start, write_file, exec as sandbox_exec, mcp
 
 
 def test_token_hash_mapping(tmp_path):
@@ -71,11 +73,34 @@ async def test_write_file_escape_via_tool(tmp_path):
     build_app(cfg, FakeMgr())
     tok = current_agent.set("agent-a")
     try:
-        out = await write_file(path="../secret.txt", content="x")
-        assert out.get("ok") is False
-        assert "escape" in str(out.get("error", "")).lower()
+        with pytest.raises(ToolError, match="escape"):
+            await write_file(path="../secret.txt", content="x")
     finally:
         current_agent.reset(tok)
+
+
+@pytest.mark.asyncio
+async def test_exec_vm_not_running_is_tool_error(tmp_path):
+    cfg = _cfg(tmp_path)
+    mgr = FakeMgr()
+    mgr.helper = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("VM is not running"))
+    build_app(cfg, mgr)
+    tok = current_agent.set("agent-a")
+    try:
+        with pytest.raises(ToolError, match="not running"):
+            await sandbox_exec(cmd="echo x")
+    finally:
+        current_agent.reset(tok)
+
+
+def test_register_warns_workspace_not_writable_by_uid_1000(tmp_path, capsys):
+    ws = tmp_path / "locked"
+    ws.mkdir()
+    os.chmod(ws, 0o500)
+    register_agent(str(tmp_path / "agents.toml"), "a1", str(ws), str(tmp_path / "images"), vnc_port=5910)
+    err = capsys.readouterr().err
+    assert "uid 1000" in err
+    assert "writable" in err.lower()
 
 
 def test_path_escape_rejected(tmp_path):
