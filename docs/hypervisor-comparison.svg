@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="870" height="220" viewBox="0 0 870 220" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<rect width="870" height="220" fill="#ffffff"/>
+<rect y="88" width="870" height="44" fill="#f6f8fa"/>
+<rect y="176" width="870" height="44" fill="#f6f8fa"/>
+<rect x="710" y="0" width="160" height="220" fill="#d1f5d9"/>
+<rect x="710" y="0" width="160" height="44" fill="#a6e9b4"/>
+<text x="14" y="27.0" text-anchor="start" fill="#1f2328"></text>
+<text x="385.0" y="27.0" text-anchor="middle" fill="#1f2328" font-weight="600">Docker container</text>
+<text x="540.0" y="27.0" text-anchor="middle" fill="#1f2328" font-weight="600">Firecracker</text>
+<text x="655.0" y="27.0" text-anchor="middle" fill="#1f2328" font-weight="600">QEMU</text>
+<text x="790.0" y="27.0" text-anchor="middle" fill="#1f2328" font-weight="600">Cloud Hypervisor</text>
+<text x="14" y="71.0" text-anchor="start" fill="#1f2328">Own kernel per agent</text>
+<text x="304" y="71.0" text-anchor="start" fill="#1f2328">No (shared host kernel)</text>
+<text x="494" y="71.0" text-anchor="start" fill="#1f2328">Yes</text>
+<text x="614" y="71.0" text-anchor="start" fill="#1f2328">Yes</text>
+<text x="724" y="71.0" text-anchor="start" fill="#1f2328">Yes</text>
+<text x="14" y="115.0" text-anchor="start" fill="#1f2328">Hypervisor attack surface</text>
+<text x="304" y="115.0" text-anchor="start" fill="#1f2328">n/a</text>
+<text x="494" y="115.0" text-anchor="start" fill="#1f2328">Very small</text>
+<text x="614" y="115.0" text-anchor="start" fill="#1f2328">Large</text>
+<text x="724" y="115.0" text-anchor="start" fill="#1f2328">Small</text>
+<text x="14" y="159.0" text-anchor="start" fill="#1f2328">Live host folder mount (virtio-fs)</text>
+<text x="304" y="159.0" text-anchor="start" fill="#1f2328">Yes (bind mount)</text>
+<text x="494" y="159.0" text-anchor="start" fill="#1f2328">No</text>
+<text x="614" y="159.0" text-anchor="start" fill="#1f2328">Yes</text>
+<text x="724" y="159.0" text-anchor="start" fill="#1f2328">Yes</text>
+<text x="14" y="203.0" text-anchor="start" fill="#1f2328">Host control channel with network off</text>
+<text x="304" y="203.0" text-anchor="start" fill="#1f2328">Yes</text>
+<text x="494" y="203.0" text-anchor="start" fill="#1f2328">Yes (vsock)</text>
+<text x="614" y="203.0" text-anchor="start" fill="#1f2328">Yes (vsock)</text>
+<text x="724" y="203.0" text-anchor="start" fill="#1f2328">Yes (vsock)</text>
+<line x1="290" y1="0" x2="290" y2="220" stroke="#d1d9e0"/>
+<line x1="480" y1="0" x2="480" y2="220" stroke="#d1d9e0"/>
+<line x1="600" y1="0" x2="600" y2="220" stroke="#d1d9e0"/>
+<line x1="710" y1="0" x2="710" y2="220" stroke="#d1d9e0"/>
+<line x1="0" y1="44" x2="870" y2="44" stroke="#d1d9e0"/>
+<line x1="0" y1="88" x2="870" y2="88" stroke="#d1d9e0"/>
+<line x1="0" y1="132" x2="870" y2="132" stroke="#d1d9e0"/>
+<line x1="0" y1="176" x2="870" y2="176" stroke="#d1d9e0"/>
+<rect x="0.5" y="0.5" width="869" height="219" fill="none" stroke="#d1d9e0"/></svg>

@@ -59,12 +59,7 @@ An agent that runs arbitrary shell commands and browses arbitrary websites is un
 - **Hard resource limits.** vCPU and RAM are fixed per VM by the hypervisor, so one runaway agent can't starve the others.
 - **Open source and proven.** It's a Linux Foundation project and one of the hypervisors behind Kata Containers.
 
-| | Docker container | Firecracker | QEMU | $\color{green}{\textbf{Cloud Hypervisor}}$ |
-| --- | --- | --- | --- | --- |
-| Own kernel per agent | No (shared host kernel) | Yes | Yes | $\color{green}{\textsf{Yes}}$ |
-| Hypervisor attack surface | n/a | Very small | Large | $\color{green}{\textsf{Small}}$ |
-| Live host folder mount (virtio-fs) | Yes (bind mount) | No | Yes | $\color{green}{\textsf{Yes}}$ |
-| Host control channel with network off | Yes | Yes (vsock) | Yes (vsock) | $\color{green}{\textsf{Yes (vsock)}}$ |
+<img src="docs/hypervisor-comparison.svg" alt="Comparison of Docker container, Firecracker, QEMU and Cloud Hypervisor: own kernel per agent, hypervisor attack surface, live host folder mount (virtio-fs), and host control channel with network off. Cloud Hypervisor: own kernel yes, small attack surface, virtio-fs yes, vsock yes." width="870">
 
 ## Features
 
