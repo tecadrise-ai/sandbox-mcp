@@ -32,3 +32,13 @@ def can_start(running_count: int, running_ram_mb: int, new_ram_mb: int, max_vms:
     if running_ram_mb + new_ram_mb > total_ram_mb:
         return "total_ram_mb exceeded (%s + %s > %s)" % (running_ram_mb, new_ram_mb, total_ram_mb)
     return None
+
+
+MAX_IDLE_MINUTES = 1440
+
+
+def check_idle_minutes(minutes: int) -> str | None:
+    """0 means never stop on idle."""
+    if minutes < 0 or minutes > MAX_IDLE_MINUTES:
+        return "idle_minutes must be 0..%s (got %s, 0 = never)" % (MAX_IDLE_MINUTES, minutes)
+    return None

@@ -398,3 +398,54 @@ async def test_11_config_applies_on_next_start(harness):
     bad = await _call(tok_a, "sandbox_config", {"vcpu": 999})
     assert bad.isError
     await _call(tok_a, "sandbox_stop", {})
+
+
+def _status(token: str) -> int:
+    import httpx
+
+    verify = ssl.create_default_context(cafile=_CERT["path"])
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    hdr = {"Authorization": "Bearer %s" % token, "Accept": "application/json, text/event-stream"}
+    return httpx.post("https://127.0.0.1:8766/mcp", json=body, headers=hdr, verify=verify, timeout=10).status_code
+
+
+@pytest.mark.asyncio
+async def test_12_admin_register_flow_over_https(harness):
+    from sandbox_mcp.admin import new_admin_key
+
+    cfg = harness["cfg"]
+    mgr = harness["mgr"]
+    for aid in list(mgr.running.keys()):
+        mgr.stop(aid)
+    admin = new_admin_key(cfg)
+    ag = "agent-c"
+    old = get_agent(load_agents(cfg.agents_path), ag)
+    if old is not None:
+        await _call(admin, "sandbox_unregister", {"agent": ag})
+
+    imgs = _obj(await _call(admin, "sandbox_images", {}))
+    assert "alpine" in imgs["images"]
+    assert (await _call(harness["tok_a"], "sandbox_images", {})).isError
+
+    reg = _obj(await _call(admin, "sandbox_register", {"agent": ag, "image": "alpine", "ram_mb": 512, "idle_minutes": 5}))
+    tok = reg["token"]
+    assert (await _call(admin, "sandbox_register", {"agent": ag})).isError
+    assert (await _call(admin, "exec", {"cmd": "id"})).isError
+
+    st = _obj(await _call(tok, "sandbox_start", {}))
+    assert st.get("running") is True and st.get("ram_mb") == 512
+    ex = _obj(await _call(tok, "exec", {"cmd": "echo hi > /workspace/c.txt && cat /workspace/c.txt"}))
+    assert "hi" in (ex.get("stdout") or "")
+    rec = get_agent(load_agents(cfg.agents_path), ag)
+    assert os.path.isfile(os.path.join(rec.workspace, "c.txt"))
+
+    tok2 = _obj(await _call(admin, "sandbox_new_token", {"agent": ag}))["token"]
+    assert _status(tok) == 401
+    assert _obj(await _call(tok2, "sandbox_status", {})).get("running") is True
+
+    un = _obj(await _call(admin, "sandbox_unregister", {"agent": ag}))
+    assert un["disk_deleted"] is True
+    assert ag not in mgr.running
+    assert not os.path.exists(rec.image)
+    assert os.path.isfile(os.path.join(rec.workspace, "c.txt"))
+    assert _status(tok2) == 401

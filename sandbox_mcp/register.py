@@ -13,7 +13,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agent-id", required=True)
     p.add_argument("--workspace", required=True)
     p.add_argument("--vcpu", type=int, default=2)
-    p.add_argument("--ram-mb", type=int, default=768)
+    p.add_argument("--ram-mb", type=int, default=1024)
     p.add_argument("--vnc-port", type=int, default=5910)
     p.add_argument("--network", action="store_true")
     p.add_argument("--no-network", action="store_true")

@@ -1,10 +1,12 @@
 sandbox-mcp.toml
 agents.toml
+admin_key.sha256
 tls/
 *.pem
 tests/sandbox/logs/
 tests/sandbox/.tokens
 tests/sandbox/agents.toml
+tests/sandbox/admin_key.sha256
 tests/sandbox/sandbox-mcp.toml
 tests/sandbox/workspaces/**
 !tests/sandbox/workspaces/**/.keep

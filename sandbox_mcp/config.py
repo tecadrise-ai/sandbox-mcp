@@ -30,6 +30,8 @@ class Config:
     tls: str = "auto"
     tls_dir: str = ""
     tls_hosts: list[str] = field(default_factory=list)
+    workspaces_dir: str = "/var/lib/sandbox-mcp/workspaces"
+    admin_key_path: str = ""
 
 
 def config_dir() -> str:

@@ -61,7 +61,16 @@ async def test_config_without_args_returns_current_settings(tmp_path):
     cfg = _cfg(tmp_path)
     build_app(cfg, FakeMgr())
     out = await _as("agent-a")
-    assert out == {"ok": True, "vcpu": 2, "ram_mb": 768, "network": "off", "changed": [], "restart_needed": False}
+    assert out == {
+        "ok": True,
+        "vcpu": 2,
+        "ram_mb": 1024,
+        "network": "off",
+        "idle_minutes": 15,
+        "image": "alpine",
+        "changed": [],
+        "restart_needed": False,
+    }
 
 
 @pytest.mark.asyncio
@@ -85,7 +94,7 @@ async def test_config_only_changes_calling_agent(tmp_path):
     build_app(cfg, FakeMgr())
     await _as("agent-a", vcpu=3)
     b = get_agent(load_agents(cfg.agents_path), "agent-b")
-    assert (b.vcpu, b.ram_mb, b.network) == (2, 768, False)
+    assert (b.vcpu, b.ram_mb, b.network) == (2, 1024, False)
 
 
 @pytest.mark.asyncio
@@ -113,7 +122,7 @@ async def test_config_restart_needed_only_when_running_and_changed(tmp_path):
 async def test_config_is_audited(tmp_path):
     cfg = _cfg(tmp_path)
     build_app(cfg, FakeMgr())
-    await _as("agent-a", ram_mb=1024)
+    await _as("agent-a", ram_mb=1536)
     logs = "".join(open(os.path.join(cfg.log_dir, f), encoding="utf-8").read() for f in os.listdir(cfg.log_dir))
     assert "tool=sandbox_config" in logs
-    assert "ram_mb=1024" in logs
+    assert "ram_mb=1536" in logs

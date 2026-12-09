@@ -12,7 +12,10 @@ max_vcpu = 4
 max_ram_mb = 2048
 images_dir = "/var/lib/sandbox-mcp/images"
 log_dir = "/var/lib/sandbox-mcp/log"
+# Default VM image. Every *.ext4 file in the same folder is offered to apps as a choice.
 base_image = "/var/lib/sandbox-mcp/base/alpine.ext4"
+# Each registered agent gets its own folder here, mounted as /workspace in its VM.
+workspaces_dir = "/var/lib/sandbox-mcp/workspaces"
 kernel = "/opt/sandbox-mcp/bin/vmlinux"
 ch_bin = "/opt/sandbox-mcp/bin/cloud-hypervisor"
 virtiofsd_bin = "/opt/sandbox-mcp/bin/virtiofsd"

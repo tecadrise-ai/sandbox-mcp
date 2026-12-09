@@ -64,6 +64,9 @@ class Manager:
         self.lock = threading.Lock()
         self.running: dict[str, Runtime] = {}
         self._used_slots: set[int] = set()
+        self.last_used: dict[str, float] = {}
+        self.busy: dict[str, int] = {}
+        self._reaper: threading.Thread | None = None
 
     def _alloc_slot(self) -> int:
         for i in range(self.cfg.max_vms):
@@ -91,14 +94,23 @@ class Manager:
         if rt:
             self._used_slots.discard(rt.slot)
 
+    def base_path(self, agent: Agent) -> str:
+        if agent.base:
+            return os.path.join(os.path.dirname(os.path.abspath(self.cfg.base_image)), agent.base + ".ext4")
+        return self.cfg.base_image
+
+    def disk_path(self, agent: Agent) -> str:
+        return agent.image or os.path.join(self.cfg.images_dir, agent.agent_id + ".ext4")
+
     def ensure_image(self, agent: Agent) -> str:
-        path = agent.image or os.path.join(self.cfg.images_dir, agent.agent_id + ".ext4")
+        path = self.disk_path(agent)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if not os.path.isfile(path):
-            if not os.path.isfile(self.cfg.base_image):
-                raise FileNotFoundError("base_image missing: %s" % self.cfg.base_image)
-            log("image", "START", "sparse copy %s" % path)
-            subprocess.check_call(["cp", "--sparse=always", self.cfg.base_image, path])
+            base = self.base_path(agent)
+            if not os.path.isfile(base):
+                raise FileNotFoundError("base_image missing: %s" % base)
+            log("image", "START", "sparse copy %s from %s" % (path, os.path.basename(base)))
+            subprocess.check_call(["cp", "--sparse=always", base, path])
             log("image", "DONE", path)
         inject_image(path)
         return path
@@ -227,6 +239,7 @@ class Manager:
         rt.helper_s = helper_s
         with self.lock:
             self.running[agent.agent_id] = rt
+            self.last_used[agent.agent_id] = time.time()
         log("vm", "DONE", "agent=%s helper_s=%.2f pid=%s" % (agent.agent_id, helper_s, ch.pid))
         return self.status(agent)
 
@@ -288,7 +301,47 @@ class Manager:
             rt = self.running.get(agent_id)
         if not rt or not _alive(rt.pid):
             raise RuntimeError("VM is not running")
-        return call_helper(rt.vsock, req, timeout=timeout)
+        self.last_used[agent_id] = time.time()
+        self.busy[agent_id] = self.busy.get(agent_id, 0) + 1
+        try:
+            return call_helper(rt.vsock, req, timeout=timeout)
+        finally:
+            self.busy[agent_id] = self.busy.get(agent_id, 1) - 1
+            self.last_used[agent_id] = time.time()
+
+    def reap_idle(self, agents: list[Agent], now: float | None = None) -> list[str]:
+        """Stop VMs unused for longer than their agent's idle_minutes (0 = never)."""
+        now = time.time() if now is None else now
+        limits = {a.agent_id: a.idle_minutes for a in agents}
+        stopped = []
+        for aid in list(self.running.keys()):
+            mins = limits.get(aid, 0)
+            last = self.last_used.get(aid)
+            if self.busy.get(aid, 0) > 0:
+                continue
+            if mins > 0 and last is not None and now - last > mins * 60:
+                log("idle", "START", "agent=%s idle %ds > %dm, stopping" % (aid, int(now - last), mins))
+                try:
+                    self.stop(aid)
+                    stopped.append(aid)
+                    self.last_used.pop(aid, None)
+                except Exception as e:
+                    log("idle", "FAILED", "stop %s %s" % (aid, e))
+        return stopped
+
+    def start_reaper(self, load, interval_s: float = 30.0) -> None:
+        """Background thread that calls reap_idle every interval_s; load() returns the agent list."""
+
+        def loop():
+            while True:
+                time.sleep(interval_s)
+                try:
+                    self.reap_idle(load())
+                except Exception as e:
+                    log("idle", "FAILED", str(e))
+
+        self._reaper = threading.Thread(target=loop, name="idle-reaper", daemon=True)
+        self._reaper.start()
 
     def stop_all(self) -> None:
         for aid in list(self.running.keys()):

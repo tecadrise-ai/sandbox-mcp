@@ -14,7 +14,11 @@ def _summarize(tool: str, args: dict) -> str:
     for k in ("path", "cwd", "url", "selector"):
         if args.get(k):
             parts.append("%s=%s" % (k, str(args[k])[:200]))
-    for k in ("vcpu", "ram_mb", "network"):
+    if args.get("agent"):
+        parts.append("target=%s" % str(args["agent"])[:64])
+    if args.get("image"):
+        parts.append("image=%s" % str(args["image"])[:64])
+    for k in ("vcpu", "ram_mb", "network", "idle_minutes"):
         if args.get(k) is not None:
             parts.append("%s=%s" % (k, args[k]))
     if "text" in args:

@@ -8,7 +8,7 @@
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF)
 ![Cloud Hypervisor](https://img.shields.io/badge/VM-Cloud%20Hypervisor-0B7285)
 ![KVM](https://img.shields.io/badge/requires-Linux%20%2B%20KVM-FCC624?logo=linux&logoColor=black)
-![Tests](https://img.shields.io/badge/tests-40%20passing-2EA043)
+![Tests](https://img.shields.io/badge/tests-62%20passing-2EA043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -75,6 +75,8 @@ An agent that runs arbitrary shell commands and browses arbitrary websites is un
 - **Optional network** per agent: its own tap device and NAT, with VM-to-VM and VM-to-host traffic dropped
 - **TLS by default**: a self-signed certificate is created on first start; clients pin it by its file or SHA-256 fingerprint, with no domain or CA needed
 - **Token tenancy**: tokens are printed once at registration and only their sha256 is stored
+- **Admin registration over MCP**: an app holding the admin key lists images, registers agents, issues new tokens, resets images and unregisters, with no hand-edited config
+- **Idle stop**: each VM stops after its own idle timeout (default 15 minutes, `0` = never)
 - **Limits**: max VMs, total RAM budget, per-agent vCPU and RAM, clamped exec timeouts, capped output sizes
 - **Audit log** in `[YYYY-MM-DD HH:MM:SS.mmm | step | STATUS]:` format; file contents are logged by length only
 - **Tests**: unit tests without VMs and named integration tests that boot real VMs
@@ -147,7 +149,9 @@ flowchart TB
 - **Network off** (the default) means the VM gets no network device, only vsock.
 - **Network on** gives the VM its own tap and subnet. Traffic between VMs and new connections into the host are dropped; outbound traffic is NAT'ed.
 - **VNC** listens on loopback only.
+- **Admin key** is printed once and only its sha256 is stored (mode `0600`). Admin tools refuse agent tokens, and agent tools refuse the admin key.
 - **Logs** never contain tokens or file contents.
+- **Passing keys to a VM**: write them with `write_file` (for example to `/workspace/.sbx/keys.env`) and `source` that file inside the VM. The audit log records only the file's length. Never pass keys through `exec`, because the audit log records the full command.
 
 Known limit: with network on, a VM can reach private addresses beyond the host, such as your LAN, through NAT. Blocking private ranges is on the roadmap.
 
@@ -177,11 +181,10 @@ cd sandbox-mcp
 
 sudo bash fetch-hypervisor.sh   # Cloud Hypervisor, guest kernel, virtiofsd into /opt/sandbox-mcp/bin
 sudo bash build-image.sh        # Alpine guest disk at /var/lib/sandbox-mcp/base/alpine.ext4
-sudo bash run-sandbox-mcp.sh    # venv, config, start the server
-sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
+sudo bash run-sandbox-mcp.sh    # venv, config, admin key (printed once on first run), TLS fingerprint, restart the server
 ```
 
-Point an MCP client at `https://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>` (the token is printed once at register, together with the TLS fingerprint). Stop with `sudo bash stop-sandbox-mcp.sh`.
+On the first run the script prints the admin key once; only its sha256 is stored in `/opt/sandbox-mcp/admin_key.sha256`. Apps use the admin key to list images and register agents (see [Registering agents](#registering-agents)). Lost it? `sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.admin new-key` prints a new one and the old one stops working. Stop the server with `sudo bash stop-sandbox-mcp.sh`.
 
 Runtime state lives in `/var/lib/sandbox-mcp` and `/run/sandbox-mcp`.
 
@@ -206,17 +209,30 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 | `max_vms`, `total_ram_mb` | Admission limits for all VMs together |
 | `images_dir` | Per-agent sparse disk copies |
 | `log_dir` | Audit logs, `audit-YYYY-MM-DD.log` |
-| `base_image`, `kernel`, `ch_bin`, `virtiofsd_bin` | Image and hypervisor paths |
+| `base_image` | Default VM image. Every `*.ext4` file in the same folder is offered as an image choice |
+| `workspaces_dir` | One folder per registered agent, mounted as `/workspace` in its VM; default `/var/lib/sandbox-mcp/workspaces` |
+| `admin_key_path` | Where the admin key hash lives; default `admin_key.sha256` next to the config |
+| `kernel`, `ch_bin`, `virtiofsd_bin` | Hypervisor paths |
 | `exec_timeout_default_s`, `exec_timeout_max_s` | Exec time limits |
 | `max_vcpu`, `max_ram_mb` | Upper limits for values set with `sandbox_config` (RAM is also capped by `total_ram_mb`) |
 
-Each agent is registered once. Per-agent settings are `workspace`, `vcpu`, `ram_mb`, `vnc_port` and `network`. An agent can change its own `vcpu`, `ram_mb` and `network` later with the `sandbox_config` tool; no VM image rebuild is needed.
+### Registering agents
+
+An app that holds the admin key registers agents over MCP, so nobody edits `agents.toml` by hand:
+
+1. `sandbox_images` lists the images in the base folder and the allowed ranges for vCPU, RAM and idle timeout.
+2. `sandbox_register(agent, image, vcpu, ram_mb, network, idle_minutes)` saves the agent, makes its workspace folder under `workspaces_dir`, picks a free VNC port and returns the agent token once. Only the token's sha256 goes into `agents.toml`. Registering the same agent again fails with `already registered`.
+3. The app connects with the agent token. On the first `sandbox_start` the agent's disk is copied from its image.
+
+If the app loses the token, `sandbox_new_token(agent)` issues a new one; the disk, files and settings stay. Tokens cannot be recovered because only hashes are stored.
+
+Per-agent settings are `image`, `vcpu`, `ram_mb`, `network`, `idle_minutes` (stop the VM after that many minutes without tool calls, 0 = never), `workspace` and `vnc_port`. An agent can change its own `vcpu`, `ram_mb`, `network` and `idle_minutes` with `sandbox_config`; no image rebuild is needed.
+
+The CLI still works for scripts and tests:
 
 ```sh
 sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
 ```
-
-The token is printed once; only its sha256 goes into `agents.toml`. In v1 this file is the registry; a product UI is planned to replace it.
 
 ## Usage
 
@@ -249,7 +265,7 @@ Never turn certificate checks off in the client. If the certificate is regenerat
 
 A typical session: `sandbox_start`, then `exec`, `read_file`, `write_file` and the browser tools, then `sandbox_stop`.
 
-The guest browser runs as uid 1000. If the host workspace is not writable by that user, `screenshot` still returns the PNG to the client but cannot save a copy under `/workspace/.sbx/screens`. Register logs a warning in that case; the service does not change workspace permissions.
+The guest browser runs as uid 1000. If the host workspace is not writable by that user, `screenshot` still returns the PNG to the client but cannot save a copy under `/workspace/.sbx/screens`. Folders made by `sandbox_register` are owned by uid 1000. For folders passed to the CLI, register logs a warning and does not change permissions.
 
 ## MCP tools
 
@@ -258,7 +274,7 @@ The guest browser runs as uid 1000. If the host workspace is not writable by tha
 | `sandbox_start` | Boot the VM (idempotent) and wait until the guest helper is ready |
 | `sandbox_stop` | Stop the VM, virtiofsd, the VNC forwarder and the tap |
 | `sandbox_status` | Running state, pid, uptime, vCPU, RAM, RSS, VNC address, network |
-| `sandbox_config` | Read or change this agent's `vcpu`, `ram_mb` and `network`; saved to `agents.toml` and applied on the next `sandbox_start`. Returns `restart_needed` when the VM is running with old values |
+| `sandbox_config` | Read or change this agent's `vcpu`, `ram_mb`, `network` and `idle_minutes`, and show its image; saved to `agents.toml` and applied on the next `sandbox_start`. Returns `restart_needed` when the VM is running with old values |
 | `exec` | Run a command as the unprivileged guest user in `/workspace` |
 | `read_file`, `write_file` | Files relative to `/workspace` |
 | `browser_open`, `browser_click`, `browser_type` | Drive Chromium through Playwright |
@@ -266,6 +282,16 @@ The guest browser runs as uid 1000. If the host workspace is not writable by tha
 | `screenshot` | PNG returned as an MCP image; a copy is saved under `/workspace/.sbx/screens/` when the workspace is writable by uid 1000 |
 
 Output is capped at 64 KB per stream and 1 MB per file. Exec timeouts kill the whole process group.
+
+Admin tools need the admin key as the Bearer token and refuse agent tokens; agent tools refuse the admin key.
+
+| Admin tool | What it does |
+| --- | --- |
+| `sandbox_images` | Image names, the default image and allowed setting ranges |
+| `sandbox_register` | Register an agent with image and settings; returns its token once |
+| `sandbox_new_token` | Replace an agent's token; disk, files and settings stay |
+| `sandbox_unregister` | Stop the VM, delete the agent's entry and VM disk; workspace files are kept |
+| `sandbox_reset_image` | Stop the VM, delete its disk and switch to another image; installed software is lost, workspace files and the token stay |
 
 ## Project structure
 
@@ -276,6 +302,7 @@ sandbox-mcp/
 │   ├── vm.py            # VM lifecycle, virtiofsd, tap and iptables
 │   ├── vsock.py         # host side of the vsock channel
 │   ├── registry.py      # agents.toml, token hashing
+│   ├── admin.py         # admin key and image list
 │   ├── register.py      # register CLI
 │   ├── config.py        # sandbox-mcp.toml loader
 │   ├── tls.py           # self-signed certificate, fingerprint, bind check
@@ -308,8 +335,9 @@ run_all_tests.bat               # Windows, through WSL
 
 - **TLS tests**: TLS on by default, certificate and private key created (key mode `0600`) and reused, SAN covers the requested hosts, fingerprint matches the file, `tls = "off"` only on loopback, unknown modes rejected, HTTPS works with the pinned certificate, an untrusting client is rejected, plain HTTP is refused, and the served certificate matches the fingerprint.
 - **Config tests**: `sandbox_config` reads current settings, saves changes without touching the token or workspace, changes only the calling agent, rejects out-of-range values without saving, reports `restart_needed` only when the VM is running and something changed, and writes an audit line.
+- **Admin tests**: admin key made once with only its hash stored (mode 600) and replaced by `new-key`, image list, admin tools refuse agent tokens and agent tools refuse the admin key, register saves all settings and a server-side workspace and returns a token that is not stored, duplicate and bad input rejected without saving, new token keeps disk and settings, unregister stops the VM and deletes entry and disk but keeps files, reset switches image, `idle_minutes` in `sandbox_config`, idle VMs stopped (busy ones and `0` never), audit lines without tokens.
 - **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits, failed tools raise `ToolError`, register warns when the workspace is not writable by uid 1000.
-- **Integration tests** (real VMs, over HTTPS with a pinned certificate): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, cleanup with no VMs, taps or firewall rules left behind, and new `sandbox_config` values (vCPU, RAM) applied on the next start.
+- **Integration tests** (real VMs, over HTTPS with a pinned certificate): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, cleanup with no VMs, taps or firewall rules left behind, new `sandbox_config` values (vCPU, RAM) applied on the next start, and the admin flow over HTTPS (list images, register, start and use the VM with the new token, duplicate refused, tokens kept to their role, new token makes the old one 401, unregister deletes the disk and keeps files).
 
 Test logs are written to `tests/sandbox/logs/`.
 
@@ -317,9 +345,7 @@ Test logs are written to `tests/sandbox/logs/`.
 
 - Block private address ranges when network is on
 - Disk snapshots and restore
-- Idle reaper for unused VMs
 - Outbound domain allowlist
-- Secrets injection into the guest
 - Metrics endpoint
 - VNC passwords
 
