@@ -8,7 +8,7 @@
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF)
 ![Cloud Hypervisor](https://img.shields.io/badge/VM-Cloud%20Hypervisor-0B7285)
 ![KVM](https://img.shields.io/badge/requires-Linux%20%2B%20KVM-FCC624?logo=linux&logoColor=black)
-![Tests](https://img.shields.io/badge/tests-18%20passing-2EA043)
+![Tests](https://img.shields.io/badge/tests-32%20passing-2EA043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -37,7 +37,7 @@
 
 AI agents that run shell commands and drive a browser should not do it on your own machine. **sandbox-mcp** is a small standalone service that gives every agent its own [Cloud Hypervisor](https://www.cloudhypervisor.org/) virtual machine, with a lightweight desktop, Chromium, and the agent's working folder mounted at `/workspace`.
 
-Agents talk to it through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) over Streamable HTTP. Each request carries a bearer token, and the token alone decides which agent, and therefore which VM, it belongs to. Tools never accept an agent id, so one agent cannot address another agent's sandbox.
+Agents talk to it through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) over Streamable HTTP, encrypted with TLS by default. Each request carries a bearer token, and the token alone decides which agent, and therefore which VM, it belongs to. Tools never accept an agent id, so one agent cannot address another agent's sandbox.
 
 | Problem | How sandbox-mcp handles it |
 | --- | --- |
@@ -73,6 +73,7 @@ An agent that runs arbitrary shell commands and browses arbitrary websites is un
 - **Workspace mount**: the agent's folder appears at `/workspace` through virtio-fs
 - **Host control over virtio-vsock**, so control keeps working when guest networking is off
 - **Optional network** per agent: its own tap device and NAT, with VM-to-VM and VM-to-host traffic dropped
+- **TLS by default**: a self-signed certificate is created on first start; clients pin it by its file or SHA-256 fingerprint, with no domain or CA needed
 - **Token tenancy**: tokens are printed once at registration and only their sha256 is stored
 - **Limits**: max VMs, total RAM budget, per-agent vCPU and RAM, clamped exec timeouts, capped output sizes
 - **Audit log** in `[YYYY-MM-DD HH:MM:SS.mmm | step | STATUS]:` format; file contents are logged by length only
@@ -82,8 +83,8 @@ An agent that runs arbitrary shell commands and browses arbitrary websites is un
 
 ```mermaid
 flowchart LR
-    A1[Agent A<br/>MCP client] -- "HTTP + Bearer token A" --> S
-    A2[Agent B<br/>MCP client] -- "HTTP + Bearer token B" --> S
+    A1[Agent A<br/>MCP client] -- "HTTPS + Bearer token A" --> S
+    A2[Agent B<br/>MCP client] -- "HTTPS + Bearer token B" --> S
     S["sandbox-mcp<br/>(127.0.0.1, MCP server)"] --> R[(agents.toml<br/>token sha256 to agent)]
     S --> L[[audit log]]
     S -- "spawn / stop" --> VA
@@ -140,6 +141,7 @@ flowchart TB
     N --> I((Internet))
 ```
 
+- **Transport** is HTTPS by default. On first start the server creates a self-signed EC P-256 certificate in `tls/` next to the config (key mode `0600`). Clients pin that certificate, so tokens and tool traffic are encrypted and a man in the middle is rejected. `tls = "off"` is refused unless `listen_host` is loopback.
 - **Tenancy** comes from the token, never from a tool argument. A client that sends an `agent_id` has it stripped.
 - **Paths** are resolved inside `/workspace`; anything that escapes is rejected.
 - **Network off** (the default) means the VM gets no network device, only vsock.
@@ -179,7 +181,7 @@ sudo bash run-sandbox-mcp.sh    # venv, config, start the server
 sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
 ```
 
-Point an MCP client at `http://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>` (the token is printed once at register). Stop with `sudo bash stop-sandbox-mcp.sh`.
+Point an MCP client at `https://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>` (the token is printed once at register, together with the TLS fingerprint). Stop with `sudo bash stop-sandbox-mcp.sh`.
 
 Runtime state lives in `/var/lib/sandbox-mcp` and `/run/sandbox-mcp`.
 
@@ -197,7 +199,10 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 
 | Key | Meaning |
 | --- | --- |
-| `listen_host`, `listen_port` | Bind address; keep `127.0.0.1` |
+| `listen_host`, `listen_port` | Bind address; default `127.0.0.1`. Any other address needs TLS on |
+| `tls` | `auto` (default): HTTPS with a self-signed certificate made on first start. `off`: plain HTTP, loopback only |
+| `tls_hosts` | Extra host names or IPs clients use to reach the server; added to the certificate |
+| `tls_dir` | Where `cert.pem` and `key.pem` live; default `tls/` next to the config |
 | `max_vms`, `total_ram_mb` | Admission limits for all VMs together |
 | `images_dir` | Per-agent sparse disk copies |
 | `log_dir` | Audit logs, `audit-YYYY-MM-DD.log` |
@@ -214,18 +219,32 @@ The token is printed once; only its sha256 goes into `agents.toml`. In v1 this f
 
 ## Usage
 
-Point any MCP client at `http://127.0.0.1:<listen_port>/mcp` with the header `Authorization: Bearer <token>`.
+Point any MCP client at `https://127.0.0.1:<listen_port>/mcp` with the header `Authorization: Bearer <token>`.
 
 ```json
 {
   "mcpServers": {
     "sandbox": {
-      "url": "http://127.0.0.1:8765/mcp",
+      "url": "https://127.0.0.1:8765/mcp",
       "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
 ```
+
+The certificate is self-signed, so the client must trust it explicitly. Either use `tls/cert.pem` as the CA file, or compare the server certificate with the fingerprint printed at start and at register:
+
+```sh
+sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.tls   # prints sha256:AB:CD:...
+```
+
+```python
+import ssl, httpx
+ctx = ssl.create_default_context(cafile="tls/cert.pem")
+httpx.AsyncClient(verify=ctx, headers={"Authorization": "Bearer <token>"})
+```
+
+Never turn certificate checks off in the client. If the certificate is regenerated (for example after adding `tls_hosts`), clients must re-pin the new fingerprint.
 
 A typical session: `sandbox_start`, then `exec`, `read_file`, `write_file` and the browser tools, then `sandbox_stop`.
 
@@ -257,6 +276,7 @@ sandbox-mcp/
 │   ├── registry.py      # agents.toml, token hashing
 │   ├── register.py      # register CLI
 │   ├── config.py        # sandbox-mcp.toml loader
+│   ├── tls.py           # self-signed certificate, fingerprint, bind check
 │   ├── limits.py        # admission and timeout limits
 │   ├── paths.py         # workspace path guard
 │   ├── audit.py         # audit log
@@ -284,8 +304,9 @@ sudo bash run-tests.sh          # Linux
 run_all_tests.bat               # Windows, through WSL
 ```
 
+- **TLS tests**: TLS on by default, certificate and private key created (key mode `0600`) and reused, SAN covers the requested hosts, fingerprint matches the file, `tls = "off"` only on loopback, unknown modes rejected, HTTPS works with the pinned certificate, an untrusting client is rejected, plain HTTP is refused, and the served certificate matches the fingerprint.
 - **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits, failed tools raise `ToolError`, register warns when the workspace is not writable by uid 1000.
-- **Integration tests** (real VMs): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, and cleanup with no VMs, taps or firewall rules left behind.
+- **Integration tests** (real VMs, over HTTPS with a pinned certificate): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, and cleanup with no VMs, taps or firewall rules left behind.
 
 Test logs are written to `tests/sandbox/logs/`.
 

@@ -5,6 +5,7 @@ import sys
 
 from sandbox_mcp.config import load_config
 from sandbox_mcp.registry import register_agent
+from sandbox_mcp.tls import uvicorn_ssl_args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(token)
     print("token printed once; only sha256 stored in agents.toml", file=sys.stderr)
+    _, fp = uvicorn_ssl_args(cfg)
+    print("tls fingerprint: %s" % (fp or "tls is off"), file=sys.stderr)
     return 0
 
 

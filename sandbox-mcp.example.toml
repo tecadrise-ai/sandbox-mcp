@@ -1,5 +1,10 @@
 listen_host = "127.0.0.1"
 listen_port = 8765
+# TLS is on by default: a self-signed cert is made on first start and clients pin its fingerprint.
+# "off" is only accepted when listen_host is loopback.
+tls = "auto"
+# Extra host names or IPs clients use to reach this server; they are added to the cert.
+tls_hosts = []
 max_vms = 4
 total_ram_mb = 4096
 images_dir = "/var/lib/sandbox-mcp/images"

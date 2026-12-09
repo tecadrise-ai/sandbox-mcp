@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -14,12 +15,15 @@ import uvicorn
 from sandbox_mcp.config import Config
 from sandbox_mcp.registry import get_agent, load_agents, register_agent
 from sandbox_mcp.server import build_app
+from sandbox_mcp.tls import uvicorn_ssl_args
 from sandbox_mcp.vm import Manager
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WS_A = os.path.join(HERE, "workspaces", "agent-a")
 WS_B = os.path.join(HERE, "workspaces", "agent-b")
 LOG_DIR = os.path.join(HERE, "logs")
+TLS_DIR = os.path.join(HERE, "tls")
+_CERT: dict = {}
 
 
 def _rfb(port: int) -> bytes:
@@ -48,6 +52,7 @@ def harness():
         virtiofsd_bin=os.environ.get("SBX_VIRTIOFSD_BIN", "/opt/sandbox-mcp/bin/virtiofsd"),
         agents_path=os.path.join(HERE, "agents.toml"),
         config_path=os.path.join(HERE, "sandbox-mcp.toml"),
+        tls_dir=TLS_DIR,
     )
     os.makedirs(cfg.images_dir, exist_ok=True)
     os.makedirs(cfg.run_dir, exist_ok=True)
@@ -55,7 +60,9 @@ def harness():
     tok_b = register_agent(cfg.agents_path, "agent-b", WS_B, cfg.images_dir, ram_mb=768, vnc_port=5911, network=True)
     mgr = Manager(cfg)
     app = build_app(cfg, mgr)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning"))
+    ssl_args, _ = uvicorn_ssl_args(cfg)
+    _CERT["path"] = ssl_args["ssl_certfile"]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning", **ssl_args))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     for _ in range(50):
@@ -74,10 +81,11 @@ async def _call(token: str, tool: str, args: dict):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    url = "http://127.0.0.1:8766/mcp"
+    url = "https://127.0.0.1:8766/mcp"
     timeout = httpx.Timeout(180.0, connect=10.0)
     headers = {"Authorization": "Bearer %s" % token}
-    async with httpx.AsyncClient(headers=headers, timeout=timeout) as http:
+    verify = ssl.create_default_context(cafile=_CERT["path"])
+    async with httpx.AsyncClient(headers=headers, timeout=timeout, verify=verify) as http:
         async with streamable_http_client(url, http_client=http) as streams:
             read, write = streams[0], streams[1]
             async with ClientSession(read, write) as session:

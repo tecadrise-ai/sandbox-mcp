@@ -1,5 +1,7 @@
 sandbox-mcp.toml
 agents.toml
+tls/
+*.pem
 tests/sandbox/logs/
 tests/sandbox/.tokens
 tests/sandbox/agents.toml

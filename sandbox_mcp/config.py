@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _BIN = "/opt/sandbox-mcp/bin"
 _CH = _BIN + "/cloud-hypervisor"
@@ -25,6 +25,9 @@ class Config:
     agents_path: str = ""
     config_path: str = ""
     run_dir: str = "/run/sandbox-mcp"
+    tls: str = "auto"
+    tls_dir: str = ""
+    tls_hosts: list[str] = field(default_factory=list)
 
 
 def config_dir() -> str:
