@@ -14,6 +14,9 @@ def _summarize(tool: str, args: dict) -> str:
     for k in ("path", "cwd", "url", "selector"):
         if args.get(k):
             parts.append("%s=%s" % (k, str(args[k])[:200]))
+    for k in ("vcpu", "ram_mb", "network"):
+        if args.get(k) is not None:
+            parts.append("%s=%s" % (k, args[k]))
     if "text" in args:
         parts.append("text_len=%s" % len(str(args.get("text") or "")))
     if "content" in args:

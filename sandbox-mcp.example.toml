@@ -7,6 +7,9 @@ tls = "auto"
 tls_hosts = []
 max_vms = 4
 total_ram_mb = 4096
+# Upper limits for per-agent settings changed with the sandbox_config tool.
+max_vcpu = 4
+max_ram_mb = 2048
 images_dir = "/var/lib/sandbox-mcp/images"
 log_dir = "/var/lib/sandbox-mcp/log"
 base_image = "/var/lib/sandbox-mcp/base/alpine.ext4"

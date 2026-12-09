@@ -16,10 +16,10 @@ from mcp.server.fastmcp.utilities.types import Image
 
 from sandbox_mcp.audit import audit
 from sandbox_mcp.config import Config, load_config
-from sandbox_mcp.limits import clamp_timeout
+from sandbox_mcp.limits import check_agent_settings, clamp_timeout
 from sandbox_mcp.logutil import log
 from sandbox_mcp.paths import resolve_in_workspace
-from sandbox_mcp.registry import Agent, agent_for_token, load_agents
+from sandbox_mcp.registry import Agent, agent_for_token, load_agents, update_agent
 from sandbox_mcp.vm import Manager
 
 current_agent: ContextVar[str] = ContextVar("current_agent", default="")
@@ -159,6 +159,45 @@ async def sandbox_status() -> dict:
         raise
     except Exception as e:
         audit(get_cfg().log_dir, agent.agent_id, "sandbox_status", {}, "error", int((time.time() - t0) * 1000))
+        _fail(str(e))
+        raise
+
+
+@mcp.tool()
+async def sandbox_config(vcpu: int | None = None, ram_mb: int | None = None, network: bool | None = None) -> dict:
+    """Read or change this agent's VM settings. Changes are saved and apply on the next sandbox_start."""
+    agent = _agent()
+    cfg = get_cfg()
+    t0 = time.time()
+    args = {"vcpu": vcpu, "ram_mb": ram_mb, "network": network}
+    try:
+        want = {
+            "vcpu": agent.vcpu if vcpu is None else int(vcpu),
+            "ram_mb": agent.ram_mb if ram_mb is None else int(ram_mb),
+            "network": agent.network if network is None else bool(network),
+        }
+        err = check_agent_settings(want["vcpu"], want["ram_mb"], cfg.max_vcpu, min(cfg.max_ram_mb, cfg.total_ram_mb))
+        if err:
+            _fail(err)
+        changed = [k for k in ("vcpu", "ram_mb", "network") if want[k] != getattr(agent, k)]
+        if changed:
+            agent = await _in_thread(update_agent, cfg.agents_path, agent.agent_id, **{k: want[k] for k in changed})
+        running = bool((await _in_thread(get_mgr().status, agent)).get("running"))
+        audit(cfg.log_dir, agent.agent_id, "sandbox_config", args, "ok", int((time.time() - t0) * 1000))
+        log("sandbox_config", "DONE", "agent=%s changed=%s" % (agent.agent_id, ",".join(changed) or "none"))
+        return {
+            "ok": True,
+            "vcpu": agent.vcpu,
+            "ram_mb": agent.ram_mb,
+            "network": "on" if agent.network else "off",
+            "changed": changed,
+            "restart_needed": bool(changed) and running,
+        }
+    except ToolError:
+        audit(cfg.log_dir, agent.agent_id, "sandbox_config", args, "error", int((time.time() - t0) * 1000))
+        raise
+    except Exception as e:
+        audit(cfg.log_dir, agent.agent_id, "sandbox_config", args, "error", int((time.time() - t0) * 1000))
         _fail(str(e))
         raise
 

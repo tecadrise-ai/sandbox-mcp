@@ -13,6 +13,18 @@ def clamp_timeout(requested, default_s: int, max_s: int) -> int:
     return v
 
 
+MIN_RAM_MB = 256
+
+
+def check_agent_settings(vcpu: int, ram_mb: int, max_vcpu: int, max_ram_mb: int) -> str | None:
+    """Return error message if per-agent VM settings are out of range, else None."""
+    if vcpu < 1 or vcpu > max_vcpu:
+        return "vcpu must be 1..%s (got %s)" % (max_vcpu, vcpu)
+    if ram_mb < MIN_RAM_MB or ram_mb > max_ram_mb:
+        return "ram_mb must be %s..%s (got %s)" % (MIN_RAM_MB, max_ram_mb, ram_mb)
+    return None
+
+
 def can_start(running_count: int, running_ram_mb: int, new_ram_mb: int, max_vms: int, total_ram_mb: int) -> str | None:
     """Return error message if start is refused, else None."""
     if running_count >= max_vms:

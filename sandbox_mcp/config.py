@@ -14,6 +14,8 @@ class Config:
     listen_port: int = 8765
     max_vms: int = 4
     total_ram_mb: int = 4096
+    max_vcpu: int = 4
+    max_ram_mb: int = 2048
     images_dir: str = "/var/lib/sandbox-mcp/images"
     log_dir: str = "/var/lib/sandbox-mcp/log"
     base_image: str = "/var/lib/sandbox-mcp/base/alpine.ext4"

@@ -8,7 +8,7 @@
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-6E56CF)
 ![Cloud Hypervisor](https://img.shields.io/badge/VM-Cloud%20Hypervisor-0B7285)
 ![KVM](https://img.shields.io/badge/requires-Linux%20%2B%20KVM-FCC624?logo=linux&logoColor=black)
-![Tests](https://img.shields.io/badge/tests-32%20passing-2EA043)
+![Tests](https://img.shields.io/badge/tests-40%20passing-2EA043)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
@@ -208,8 +208,9 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 | `log_dir` | Audit logs, `audit-YYYY-MM-DD.log` |
 | `base_image`, `kernel`, `ch_bin`, `virtiofsd_bin` | Image and hypervisor paths |
 | `exec_timeout_default_s`, `exec_timeout_max_s` | Exec time limits |
+| `max_vcpu`, `max_ram_mb` | Upper limits for values set with `sandbox_config` (RAM is also capped by `total_ram_mb`) |
 
-Each agent is registered once. Per-agent settings are `workspace`, `vcpu`, `ram_mb`, `vnc_port` and `network`.
+Each agent is registered once. Per-agent settings are `workspace`, `vcpu`, `ram_mb`, `vnc_port` and `network`. An agent can change its own `vcpu`, `ram_mb` and `network` later with the `sandbox_config` tool; no VM image rebuild is needed.
 
 ```sh
 sudo PYTHONPATH=. /opt/sandbox-mcp/venv/bin/python -m sandbox_mcp.register --agent-id demo --workspace /path/to/workspace
@@ -257,6 +258,7 @@ The guest browser runs as uid 1000. If the host workspace is not writable by tha
 | `sandbox_start` | Boot the VM (idempotent) and wait until the guest helper is ready |
 | `sandbox_stop` | Stop the VM, virtiofsd, the VNC forwarder and the tap |
 | `sandbox_status` | Running state, pid, uptime, vCPU, RAM, RSS, VNC address, network |
+| `sandbox_config` | Read or change this agent's `vcpu`, `ram_mb` and `network`; saved to `agents.toml` and applied on the next `sandbox_start`. Returns `restart_needed` when the VM is running with old values |
 | `exec` | Run a command as the unprivileged guest user in `/workspace` |
 | `read_file`, `write_file` | Files relative to `/workspace` |
 | `browser_open`, `browser_click`, `browser_type` | Drive Chromium through Playwright |
@@ -305,8 +307,9 @@ run_all_tests.bat               # Windows, through WSL
 ```
 
 - **TLS tests**: TLS on by default, certificate and private key created (key mode `0600`) and reused, SAN covers the requested hosts, fingerprint matches the file, `tls = "off"` only on loopback, unknown modes rejected, HTTPS works with the pinned certificate, an untrusting client is rejected, plain HTTP is refused, and the served certificate matches the fingerprint.
+- **Config tests**: `sandbox_config` reads current settings, saves changes without touching the token or workspace, changes only the calling agent, rejects out-of-range values without saving, reports `restart_needed` only when the VM is running and something changed, and writes an audit line.
 - **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits, failed tools raise `ToolError`, register warns when the workspace is not writable by uid 1000.
-- **Integration tests** (real VMs, over HTTPS with a pinned certificate): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, and cleanup with no VMs, taps or firewall rules left behind.
+- **Integration tests** (real VMs, over HTTPS with a pinned certificate): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, cleanup with no VMs, taps or firewall rules left behind, and new `sandbox_config` values (vCPU, RAM) applied on the next start.
 
 Test logs are written to `tests/sandbox/logs/`.
 

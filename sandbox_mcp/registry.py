@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import secrets
+import threading
 import tomllib
 from dataclasses import dataclass, asdict
 
@@ -70,6 +71,26 @@ def save_agents(path: str, agents: list[Agent]) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(_dump_agents(agents))
     os.replace(tmp, path)
+
+
+_update_lock = threading.Lock()
+
+
+def update_agent(path: str, agent_id: str, **changes) -> Agent:
+    """Change vcpu, ram_mb or network for one agent and save agents.toml atomically."""
+    allowed = {"vcpu", "ram_mb", "network"}
+    bad = set(changes) - allowed
+    if bad:
+        raise ValueError("cannot change %s" % ", ".join(sorted(bad)))
+    with _update_lock:
+        agents = load_agents(path)
+        rec = get_agent(agents, agent_id)
+        if rec is None:
+            raise ValueError("unknown agent")
+        for k, v in changes.items():
+            setattr(rec, k, v)
+        save_agents(path, agents)
+    return rec
 
 
 def hash_token(token: str) -> str:

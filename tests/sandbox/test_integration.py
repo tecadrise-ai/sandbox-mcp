@@ -379,3 +379,22 @@ async def test_10_stop_cleanup(harness):
     assert "agent-b" not in mgr.running
     out = subprocess.check_output(["ip", "-br", "link"], text=True)
     assert "tapsbx" not in out
+
+
+@pytest.mark.asyncio
+async def test_11_config_applies_on_next_start(harness):
+    tok_a = harness["tok_a"]
+    cur = _obj(await _call(tok_a, "sandbox_config", {}))
+    assert cur.get("ok") and cur.get("changed") == []
+    new_ram = 512 if cur["ram_mb"] != 512 else 640
+    out = _obj(await _call(tok_a, "sandbox_config", {"vcpu": 1, "ram_mb": new_ram}))
+    assert out.get("restart_needed") is False
+    await _call(tok_a, "sandbox_start", {})
+    st = _obj(await _call(tok_a, "sandbox_status", {}))
+    assert st.get("running") is True
+    assert st.get("vcpu") == 1 and st.get("ram_mb") == new_ram
+    ex = _obj(await _call(tok_a, "exec", {"cmd": "nproc"}))
+    assert (ex.get("stdout") or "").strip() == "1"
+    bad = await _call(tok_a, "sandbox_config", {"vcpu": 999})
+    assert bad.isError
+    await _call(tok_a, "sandbox_stop", {})
