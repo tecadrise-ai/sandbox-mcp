@@ -68,6 +68,7 @@ async def test_config_without_args_returns_current_settings(tmp_path):
         "network": "off",
         "idle_minutes": 15,
         "image": "alpine",
+        "custom_workspace": True,
         "changed": [],
         "restart_needed": False,
     }
@@ -126,3 +127,42 @@ async def test_config_is_audited(tmp_path):
     logs = "".join(open(os.path.join(cfg.log_dir, f), encoding="utf-8").read() for f in os.listdir(cfg.log_dir))
     assert "tool=sandbox_config" in logs
     assert "ram_mb=1536" in logs
+
+
+def _bot_ws(mnt, user):
+    d = mnt / "c" / "Users" / user / "AppData" / "Roaming" / "TecAdRiseBot" / "workspaces"
+    d.mkdir(parents=True)
+    return str(d)
+
+
+def test_default_workspace_roots_finds_tecadrisebot_folders_in_wsl(tmp_path):
+    from sandbox_mcp.config import default_workspace_roots
+
+    mnt = tmp_path / "mnt"
+    found = _bot_ws(mnt, "alice")
+    (mnt / "c" / "Users" / "bob").mkdir(parents=True)
+    assert default_workspace_roots(str(mnt)) == [found]
+
+
+def test_default_workspace_roots_empty_without_wsl_drives(tmp_path):
+    from sandbox_mcp.config import default_workspace_roots
+
+    assert default_workspace_roots(str(tmp_path / "missing")) == []
+
+
+def test_load_config_uses_default_roots_when_key_absent(tmp_path, monkeypatch):
+    import sandbox_mcp.config as config
+
+    monkeypatch.setattr(config, "default_workspace_roots", lambda mnt_root="/mnt": ["/mnt/c/x/workspaces"])
+    path = tmp_path / "sandbox-mcp.toml"
+    path.write_text("max_vms = 2\n", encoding="utf-8")
+    assert config.load_config(str(path)).allowed_workspace_roots == ["/mnt/c/x/workspaces"]
+
+
+def test_load_config_explicit_empty_roots_keeps_mounting_off(tmp_path, monkeypatch):
+    import sandbox_mcp.config as config
+
+    monkeypatch.setattr(config, "default_workspace_roots", lambda mnt_root="/mnt": ["/mnt/c/x/workspaces"])
+    path = tmp_path / "sandbox-mcp.toml"
+    path.write_text("allowed_workspace_roots = []\n", encoding="utf-8")
+    assert config.load_config(str(path)).allowed_workspace_roots == []

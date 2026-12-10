@@ -16,6 +16,11 @@ log_dir = "/var/lib/sandbox-mcp/log"
 base_image = "/var/lib/sandbox-mcp/base/alpine.ext4"
 # Each registered agent gets its own folder here, mounted as /workspace in its VM.
 workspaces_dir = "/var/lib/sandbox-mcp/workspaces"
+# Parent folders whose subfolders admin callers may mount as an agent's /workspace
+# (sandbox_register / sandbox_set_workspace). Each agent can only get a folder strictly inside a root.
+# Not set (default): TecAdRiseBot's workspaces folders found on Windows drives under /mnt (local WSL).
+# Set [] to turn custom workspaces off, or list your own roots.
+# allowed_workspace_roots = []
 kernel = "/opt/sandbox-mcp/bin/vmlinux"
 ch_bin = "/opt/sandbox-mcp/bin/cloud-hypervisor"
 virtiofsd_bin = "/opt/sandbox-mcp/bin/virtiofsd"

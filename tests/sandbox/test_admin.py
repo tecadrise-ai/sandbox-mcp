@@ -17,6 +17,7 @@ from sandbox_mcp.server import (
     sandbox_new_token,
     sandbox_register,
     sandbox_reset_image,
+    sandbox_set_workspace,
     sandbox_unregister,
 )
 from sandbox_mcp.vm import Manager
@@ -25,12 +26,14 @@ from sandbox_mcp.vm import Manager
 class FakeMgr:
     def __init__(self):
         self.stopped: list[str] = []
+        self.running: set[str] = set()
 
     def status(self, agent):
-        return {"running": False, "agent_id": agent.agent_id}
+        return {"running": agent.agent_id in self.running, "agent_id": agent.agent_id}
 
     def stop(self, agent_id):
         self.stopped.append(agent_id)
+        self.running.discard(agent_id)
         return {"running": False, "agent_id": agent_id}
 
 
@@ -373,3 +376,47 @@ async def test_admin_tools_are_audited_without_tokens(tmp_path):
         assert "tool=%s" % t in logs
     assert "agent=admin" in logs and "target=a1" in logs and "idle_minutes=20" in logs
     assert tok not in logs and tok2 not in logs
+
+
+@pytest.mark.asyncio
+async def test_custom_workspace_disabled_by_default_and_enforces_allowed_roots(tmp_path):
+    cfg = _cfg(tmp_path)
+    build_app(cfg, FakeMgr())
+    allowed_root = tmp_path / "host_workspaces"
+    agent_dir = allowed_root / "a1"
+    other_dir = tmp_path / "outside"
+    agent_dir.mkdir(parents=True)
+    other_dir.mkdir(parents=True)
+
+    # Disabled by default
+    with pytest.raises(ToolError, match="disabled"):
+        await _admin(sandbox_register, agent="a1", workspace=str(agent_dir))
+
+    # Enable allowed root
+    cfg.allowed_workspace_roots = [str(allowed_root)]
+    # Root itself is rejected
+    with pytest.raises(ToolError, match="outside allowed_workspace_roots"):
+        await _admin(sandbox_register, agent="a1", workspace=str(allowed_root))
+    # Outside root is rejected
+    with pytest.raises(ToolError, match="outside allowed_workspace_roots"):
+        await _admin(sandbox_register, agent="a1", workspace=str(other_dir))
+    # Subdirectory inside root succeeds
+    reg = await _admin(sandbox_register, agent="a1", workspace=str(agent_dir))
+    assert reg["custom_workspace"] is True
+    rec = get_agent(load_agents(cfg.agents_path), "a1")
+    assert rec is not None and rec.workspace == os.path.realpath(str(agent_dir))
+
+    # Toggle back to default server workspace and then back to custom
+    mgr = FakeMgr()
+    mgr.running.add("a1")
+    build_app(cfg, mgr)
+    off = await _admin(sandbox_set_workspace, agent="a1", workspace="")
+    assert off["custom_workspace"] is False and off["stopped"] is True
+    assert "a1" in mgr.stopped
+    rec2 = get_agent(load_agents(cfg.agents_path), "a1")
+    assert rec2 is not None and rec2.workspace == os.path.join(cfg.workspaces_dir, "a1")
+
+    on = await _admin(sandbox_set_workspace, agent="a1", workspace=str(agent_dir))
+    assert on["custom_workspace"] is True
+    rec3 = get_agent(load_agents(cfg.agents_path), "a1")
+    assert rec3 is not None and rec3.workspace == os.path.realpath(str(agent_dir))

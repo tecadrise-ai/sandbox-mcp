@@ -206,6 +206,7 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 | `log_dir` | Audit logs, `audit-YYYY-MM-DD.log` |
 | `base_image` | Default VM image. Every `*.ext4` file in the same folder is offered as an image choice |
 | `workspaces_dir` | One folder per registered agent, mounted as `/workspace` in its VM; default `/var/lib/sandbox-mcp/workspaces` |
+| `allowed_workspace_roots` | Parent folders whose subfolders an admin may mount as an agent's `/workspace`. Not set (default): the TecAdRiseBot `workspaces` folders found on Windows drives under `/mnt` (local WSL). `[]` turns custom workspaces off |
 | `admin_key_path` | Where the admin key hash lives; default `admin_key.sha256` next to the config |
 | `kernel`, `ch_bin`, `virtiofsd_bin` | Hypervisor paths |
 | `exec_timeout_default_s`, `exec_timeout_max_s` | Exec time limits |
@@ -216,10 +217,12 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 An app that holds the admin key registers agents over MCP, so nobody edits `agents.toml` by hand:
 
 1. `sandbox_images` lists the images in the base folder and the allowed ranges for vCPU, RAM and idle timeout.
-2. `sandbox_register(agent, image, vcpu, ram_mb, network, idle_minutes)` saves the agent, makes its workspace folder under `workspaces_dir`, picks a free VNC port and returns the agent token once. Only the token's sha256 goes into `agents.toml`. Registering the same agent again fails with `already registered`.
+2. `sandbox_register(agent, image, vcpu, ram_mb, network, idle_minutes, workspace)` saves the agent, makes its workspace folder under `workspaces_dir` (or uses `workspace`, a host folder strictly inside `allowed_workspace_roots`), picks a free VNC port and returns the agent token once. Only the token's sha256 goes into `agents.toml`. Registering the same agent again fails with `already registered`.
 3. The app connects with the agent token. On the first `sandbox_start` the agent's disk is copied from its image.
 
 If the app loses the token, `sandbox_new_token(agent)` issues a new one; the disk, files and settings stay. Tokens cannot be recovered because only hashes are stored.
+
+`sandbox_set_workspace(agent, workspace)` switches an agent between its default folder (`workspace=""`) and an allowed host folder, such as the app's own working folder for that agent. A running VM is stopped so the next start mounts the new folder. The path must be an existing folder strictly inside one of the allowed roots, after symlinks are resolved.
 
 Per-agent settings are `image`, `vcpu`, `ram_mb`, `network`, `idle_minutes` (stop the VM after that many minutes without tool calls, 0 = never), `workspace` and `vnc_port`. An agent can change its own `vcpu`, `ram_mb`, `network` and `idle_minutes` with `sandbox_config`; no image rebuild is needed.
 
@@ -286,6 +289,7 @@ Admin tools need the admin key as the Bearer token and refuse agent tokens; agen
 | `sandbox_register` | Register an agent with image and settings; returns its token once |
 | `sandbox_new_token` | Replace an agent's token; disk, files and settings stay |
 | `sandbox_unregister` | Stop the VM, delete the agent's entry and VM disk; workspace files are kept |
+| `sandbox_set_workspace` | Mount an allowed host folder (or the default folder) as the agent's `/workspace`; stops a running VM |
 | `sandbox_reset_image` | Stop the VM, delete its disk and switch to another image; installed software is lost, workspace files and the token stay |
 
 ## Project structure
@@ -330,8 +334,9 @@ run_all_tests.bat               # Windows, through WSL
 
 - **TLS tests**: TLS on by default, certificate and private key created (key mode `0600`) and reused, SAN covers the requested hosts, fingerprint matches the file, `tls = "off"` only on loopback, unknown modes rejected, HTTPS works with the pinned certificate, an untrusting client is rejected, plain HTTP is refused, and the served certificate matches the fingerprint.
 - **Config tests**: `sandbox_config` reads current settings, saves changes without touching the token or workspace, changes only the calling agent, rejects out-of-range values without saving, reports `restart_needed` only when the VM is running and something changed, and writes an audit line.
-- **Admin tests**: admin key made once with only its hash stored (mode 600) and replaced by `new-key`, image list, admin tools refuse agent tokens and agent tools refuse the admin key, register saves all settings and a server-side workspace and returns a token that is not stored, duplicate and bad input rejected without saving, new token keeps disk and settings, unregister stops the VM and deletes entry and disk but keeps files, reset switches image, `idle_minutes` in `sandbox_config`, idle VMs stopped (busy ones and `0` never), audit lines without tokens.
+- **Admin tests**: admin key made once with only its hash stored (mode 600) and replaced by `new-key`, image list, admin tools refuse agent tokens and agent tools refuse the admin key, register saves all settings and a server-side workspace and returns a token that is not stored, duplicate and bad input rejected without saving, new token keeps disk and settings, unregister stops the VM and deletes entry and disk but keeps files, reset switches image, custom workspaces off with `[]` and limited to subfolders of the allowed roots, default roots found under `/mnt`, `idle_minutes` in `sandbox_config`, idle VMs stopped (busy ones and `0` never), audit lines without tokens.
 - **Unit tests** (no VM): token mapping, unknown tokens, tool schemas without `agent_id`, path guards, timeout clamping, admission limits, failed tools raise `ToolError`, register warns when the workspace is not writable by uid 1000.
+- **Shutdown tests**: SIGTERM runs the stop-all-VMs hook before the process exits, and a VM start clears a leftover hypervisor or virtiofsd process of the same agent but leaves unrelated processes alone.
 - **Integration tests** (real VMs, over HTTPS with a pinned certificate): start and status, exec, files, cross-agent denial, exec timeout as an MCP tool error, concurrent agents not blocking each other, VM-to-VM and VM-to-host isolation with outbound NAT still working, browser open/snapshot/click/type, screenshot still returns an image when `/workspace/.sbx/screens` cannot be written, screenshot of a large canvas (PNG over 200 KB), snapshot of a page with more than 64 KB of text, failed browser calls set `isError`, VNC handshake, cleanup with no VMs, taps or firewall rules left behind, new `sandbox_config` values (vCPU, RAM) applied on the next start, and the admin flow over HTTPS (list images, register, start and use the VM with the new token, duplicate refused, tokens kept to their role, new token makes the old one 401, unregister deletes the disk and keeps files).
 
 Test logs are written to `tests/sandbox/logs/`.

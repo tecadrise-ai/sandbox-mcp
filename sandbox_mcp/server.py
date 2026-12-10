@@ -19,7 +19,7 @@ from sandbox_mcp.audit import audit
 from sandbox_mcp.config import Config, load_config
 from sandbox_mcp.limits import MAX_IDLE_MINUTES, MIN_RAM_MB, check_agent_settings, check_idle_minutes, clamp_timeout
 from sandbox_mcp.logutil import log
-from sandbox_mcp.paths import resolve_in_workspace
+from sandbox_mcp.paths import resolve_in_workspace, validate_custom_workspace
 from sandbox_mcp.registry import (
     Agent,
     agent_for_token,
@@ -217,6 +217,8 @@ async def sandbox_config(
         running = bool((await _in_thread(get_mgr().status, agent)).get("running"))
         audit(cfg.log_dir, agent.agent_id, "sandbox_config", args, "ok", int((time.time() - t0) * 1000))
         log("sandbox_config", "DONE", "agent=%s changed=%s" % (agent.agent_id, ",".join(changed) or "none"))
+        default_ws = os.path.realpath(os.path.join(cfg.workspaces_dir, agent.agent_id))
+        custom_ws = os.path.realpath(agent.workspace) != default_ws
         return {
             "ok": True,
             "vcpu": agent.vcpu,
@@ -224,6 +226,7 @@ async def sandbox_config(
             "network": "on" if agent.network else "off",
             "idle_minutes": agent.idle_minutes,
             "image": agent.base or default_image(cfg),
+            "custom_workspace": custom_ws,
             "changed": changed,
             "restart_needed": bool([k for k in changed if k != "idle_minutes"]) and running,
         }
@@ -480,12 +483,22 @@ async def sandbox_register(
     ram_mb: int = 1024,
     network: bool = False,
     idle_minutes: int = 15,
+    workspace: str = "",
 ) -> dict:
     """Register an agent and return its token (shown once). Admin key only.
 
-    The server makes the agent's workspace folder itself. The VM disk is copied from the image on first start.
+    The server makes the agent's workspace folder itself unless workspace is given (must be inside allowed_workspace_roots).
+    The VM disk is copied from the image on first start.
     """
-    args = {"agent": agent, "image": image, "vcpu": vcpu, "ram_mb": ram_mb, "network": network, "idle_minutes": idle_minutes}
+    args = {
+        "agent": agent,
+        "image": image,
+        "vcpu": vcpu,
+        "ram_mb": ram_mb,
+        "network": network,
+        "idle_minutes": idle_minutes,
+        "workspace": workspace,
+    }
 
     async def body():
         cfg = get_cfg()
@@ -504,12 +517,18 @@ async def sandbox_register(
         agents = load_agents(cfg.agents_path)
         if get_agent(agents, agent) is not None:
             raise ToolError("already registered: use sandbox_new_token to get a new token")
-        ws = os.path.join(cfg.workspaces_dir, agent)
-        os.makedirs(ws, exist_ok=True)
-        try:
-            os.chown(ws, 1000, 1000)
-        except OSError:
-            pass
+        if str(workspace or "").strip():
+            try:
+                ws = validate_custom_workspace(workspace, cfg.allowed_workspace_roots)
+            except ValueError as e:
+                raise ToolError(str(e))
+        else:
+            ws = os.path.join(cfg.workspaces_dir, agent)
+            os.makedirs(ws, exist_ok=True)
+            try:
+                os.chown(ws, 1000, 1000)
+            except OSError:
+                pass
         try:
             token = await _in_thread(
                 register_agent,
@@ -536,6 +555,7 @@ async def sandbox_register(
             "ram_mb": int(ram_mb),
             "network": "on" if network else "off",
             "idle_minutes": int(idle_minutes),
+            "custom_workspace": bool(str(workspace or "").strip()),
         }
 
     return await _admin_call("sandbox_register", args, body)
@@ -587,6 +607,36 @@ async def sandbox_reset_image(agent: str, image: str) -> dict:
         return {"ok": True, "agent": agent, "image": image, "disk_deleted": deleted}
 
     return await _admin_call("sandbox_reset_image", {"agent": agent, "image": image}, body)
+
+
+@mcp.tool()
+async def sandbox_set_workspace(agent: str, workspace: str = "") -> dict:
+    """Switch an agent's /workspace mount between its default server folder (workspace="") and an allowed host folder.
+    Stops the VM if running so the next start mounts the new folder. Admin key only."""
+
+    async def body():
+        rec = _known(agent)
+        cfg = get_cfg()
+        custom = bool(str(workspace or "").strip())
+        if custom:
+            try:
+                ws = validate_custom_workspace(workspace, cfg.allowed_workspace_roots)
+            except ValueError as e:
+                raise ToolError(str(e))
+        else:
+            ws = os.path.join(cfg.workspaces_dir, agent)
+            os.makedirs(ws, exist_ok=True)
+            try:
+                os.chown(ws, 1000, 1000)
+            except OSError:
+                pass
+        was_running = bool((await _in_thread(get_mgr().status, rec)).get("running"))
+        if was_running:
+            await _in_thread(get_mgr().stop, agent)
+        await _in_thread(update_agent, cfg.agents_path, agent, workspace=ws)
+        return {"ok": True, "agent": agent, "custom_workspace": custom, "stopped": was_running}
+
+    return await _admin_call("sandbox_set_workspace", {"agent": agent, "workspace": workspace}, body)
 
 
 def build_app(cfg: Config | None = None, mgr: Manager | None = None):

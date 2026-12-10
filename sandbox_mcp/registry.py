@@ -84,7 +84,7 @@ _update_lock = threading.Lock()
 
 def update_agent(path: str, agent_id: str, **changes) -> Agent:
     """Change settings for one agent and save agents.toml atomically."""
-    allowed = {"vcpu", "ram_mb", "network", "idle_minutes", "base"}
+    allowed = {"vcpu", "ram_mb", "network", "idle_minutes", "base", "workspace"}
     bad = set(changes) - allowed
     if bad:
         raise ValueError("cannot change %s" % ", ".join(sorted(bad)))
