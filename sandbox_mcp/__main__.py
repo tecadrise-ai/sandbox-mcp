@@ -13,6 +13,23 @@ from sandbox_mcp.tls import uvicorn_ssl_args
 from sandbox_mcp.vm import Manager
 
 
+def serve(app, host: str, port: int, on_shutdown, **ssl_args) -> None:
+    """Run uvicorn and call on_shutdown inside its shutdown.
+
+    uvicorn re-raises SIGTERM after it stops, which ends the process before a
+    finally block after uvicorn.run() could run, so cleanup must happen here.
+    """
+
+    class _Server(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            try:
+                await super().shutdown(sockets=sockets)
+            finally:
+                on_shutdown()
+
+    _Server(uvicorn.Config(app, host=host, port=port, log_level="warning", **ssl_args)).run()
+
+
 def main() -> None:
     cfg = load_config()
     try:
@@ -29,11 +46,12 @@ def main() -> None:
     log("sandbox-mcp", "START", "listen %s://%s:%s" % (scheme, cfg.listen_host, cfg.listen_port))
     if fp:
         log("tls", "DONE", "fingerprint %s" % fp)
-    try:
-        uvicorn.run(app, host=cfg.listen_host, port=int(cfg.listen_port), log_level="warning", **ssl_args)
-    finally:
+
+    def _stop() -> None:
         mgr.stop_all()
         log("sandbox-mcp", "DONE", "stopped")
+
+    serve(app, cfg.listen_host, int(cfg.listen_port), _stop, **ssl_args)
 
 
 if __name__ == "__main__":

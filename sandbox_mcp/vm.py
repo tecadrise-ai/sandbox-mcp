@@ -38,6 +38,46 @@ def _alive(pid: int | None) -> bool:
         return False
 
 
+
+def _cmdline(pid: int) -> str:
+    try:
+        with open("/proc/%s/cmdline" % pid, "rb") as f:
+            return f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _kill_stale(run_dir: str) -> None:
+    """Stop a VM or virtiofsd left over from an earlier server for this agent.
+
+    Only a live process whose command line names run_dir is touched, so a reused pid is never killed.
+    """
+    for name in ("ch.pid", "vfs.sock.pid"):
+        path = os.path.join(run_dir, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                pid = int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+        if _alive(pid) and run_dir in _cmdline(pid):
+            log("vm", "START", "stopping leftover pid %s for %s" % (pid, run_dir))
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    break
+                for _ in range(20):
+                    if not (_alive(pid) and run_dir in _cmdline(pid)):
+                        break
+                    time.sleep(0.1)
+                if not (_alive(pid) and run_dir in _cmdline(pid)):
+                    break
+            log("vm", "DONE", "stopped leftover pid %s" % pid)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
 @dataclass
 class Runtime:
     agent_id: str
@@ -139,6 +179,7 @@ class Manager:
         image = self.ensure_image(agent)
         run_dir = os.path.join(self.cfg.run_dir, agent.agent_id)
         os.makedirs(run_dir, exist_ok=True)
+        _kill_stale(run_dir)
         vfs_sock = os.path.join(run_dir, "vfs.sock")
         vsock = os.path.join(run_dir, "vsock.sock")
         serial = os.path.join(run_dir, "serial.log")
