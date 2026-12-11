@@ -101,7 +101,7 @@ class Runtime:
 class Manager:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.running: dict[str, Runtime] = {}
         self._used_slots: set[int] = set()
         self.last_used: dict[str, float] = {}
@@ -156,17 +156,22 @@ class Manager:
         return path
 
     def start(self, agent: Agent) -> dict:
+        already = False
+        slot = -1
         with self.lock:
             rt = self.running.get(agent.agent_id)
             if rt and _alive(rt.pid):
-                return self.status(agent)
-            if rt:
-                self._forget(agent.agent_id)
-            n, ram = self.totals()
-            err = can_start(n, ram, agent.ram_mb, self.cfg.max_vms, self.cfg.total_ram_mb)
-            if err:
-                raise RuntimeError(err)
-            slot = self._alloc_slot()
+                already = True
+            else:
+                if rt:
+                    self._forget(agent.agent_id)
+                n, ram = self.totals()
+                err = can_start(n, ram, agent.ram_mb, self.cfg.max_vms, self.cfg.total_ram_mb)
+                if err:
+                    raise RuntimeError(err)
+                slot = self._alloc_slot()
+        if already:
+            return self.status(agent)
         try:
             return self._boot(agent, slot)
         except Exception:

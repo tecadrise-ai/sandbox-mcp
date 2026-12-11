@@ -134,6 +134,42 @@ def test_max_vms_and_ram_refusal():
     assert can_start(1, 768, 768, 4, 2048) is None
 
 
+def test_start_idempotent_when_already_running_does_not_deadlock(tmp_path):
+    from sandbox_mcp.vm import Manager, Runtime
+
+    cfg = _cfg(tmp_path)
+    mgr = Manager(cfg)
+    agent = Agent(
+        agent_id="agent-a",
+        token_sha256="x",
+        workspace=str(tmp_path / "ws"),
+        image=str(tmp_path / "images" / "agent-a.ext4"),
+        vcpu=2,
+        ram_mb=1024,
+        network=True,
+        vnc_port=5910,
+        idle_minutes=15,
+    )
+    mgr.running[agent.agent_id] = Runtime(
+        agent_id=agent.agent_id,
+        pid=os.getpid(),
+        vfs_pid=0,
+        slot=0,
+        cid=3,
+        started=0.0,
+        vcpu=2,
+        ram_mb=1024,
+        vnc_port=5910,
+        network=True,
+        vsock="",
+        run_dir="",
+    )
+    # Calling start() on an already-running VM must return status without self-deadlocking mgr.lock.
+    out = mgr.start(agent)
+    assert out["running"] is True
+    assert out["agent_id"] == "agent-a"
+
+
 class FakeMgr:
     def __init__(self):
         self.stopped = []
