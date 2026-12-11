@@ -194,13 +194,24 @@ class Manager:
             except OSError:
                 pass
         open(serial, "w").close()
+        shared_dir = agent.workspace
+        ro_mount = os.path.join(run_dir, "ws_ro")
+        if agent.workspace_ro:
+            os.makedirs(ro_mount, exist_ok=True)
+            subprocess.run(["umount", "-l", ro_mount], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            r1 = subprocess.run(["mount", "--bind", agent.workspace, ro_mount], capture_output=True, text=True)
+            r2 = subprocess.run(["mount", "-o", "remount,ro,bind", ro_mount], capture_output=True, text=True) if r1.returncode == 0 else r1
+            if r1.returncode == 0 and r2.returncode == 0:
+                shared_dir = ro_mount
+            else:
+                log("vm", "WARN", "ro bind mount failed for %s: %s" % (agent.agent_id, (r2.stderr or "").strip()))
         vfs = subprocess.Popen(
             [
                 self.cfg.virtiofsd_bin,
                 "--socket-path",
                 vfs_sock,
                 "--shared-dir",
-                agent.workspace,
+                shared_dir,
                 "--cache",
                 "auto",
                 "--sandbox",
@@ -221,6 +232,8 @@ class Manager:
         tap = ""
         net_args: list[str] = []
         cmdline = "console=ttyS0 reboot=k panic=1 pci=on root=/dev/vda rw init=/init"
+        if agent.workspace_ro:
+            cmdline += " sbx_ws_ro=1"
         if agent.network:
             tap, host_ip, guest_ip, gw = _setup_tap(slot)
             mac = "06:00:ac:10:%02x:02" % (10 + slot)
@@ -311,6 +324,9 @@ class Manager:
                     pass
         if rt.tap:
             _teardown_tap(rt.tap, rt.slot)
+        ro_mount = os.path.join(self.cfg.run_dir, agent_id, "ws_ro")
+        if os.path.isdir(ro_mount):
+            subprocess.run(["umount", "-l", ro_mount], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with self.lock:
             self._forget(agent_id)
         log("vm", "DONE", "stopped %s" % agent_id)

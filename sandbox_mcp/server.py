@@ -227,6 +227,7 @@ async def sandbox_config(
             "idle_minutes": agent.idle_minutes,
             "image": agent.base or default_image(cfg),
             "custom_workspace": custom_ws,
+            "workspace_ro": bool(agent.workspace_ro),
             "changed": changed,
             "restart_needed": bool([k for k in changed if k != "idle_minutes"]) and running,
         }
@@ -300,6 +301,8 @@ async def write_file(path: str, content: str) -> dict:
     agent = _agent()
     t0 = time.time()
     try:
+        if agent.workspace_ro:
+            _fail("workspace is mounted read-only")
         resolve_in_workspace(agent.workspace, path)
 
         def _do():
@@ -484,6 +487,7 @@ async def sandbox_register(
     network: bool = False,
     idle_minutes: int = 15,
     workspace: str = "",
+    workspace_ro: bool = False,
 ) -> dict:
     """Register an agent and return its token (shown once). Admin key only.
 
@@ -542,6 +546,7 @@ async def sandbox_register(
                 network=bool(network),
                 base=name,
                 idle_minutes=int(idle_minutes),
+                workspace_ro=bool(workspace_ro) if str(workspace or "").strip() else False,
                 replace=False,
             )
         except ValueError as e:
@@ -556,6 +561,7 @@ async def sandbox_register(
             "network": "on" if network else "off",
             "idle_minutes": int(idle_minutes),
             "custom_workspace": bool(str(workspace or "").strip()),
+            "workspace_ro": bool(workspace_ro) if str(workspace or "").strip() else False,
         }
 
     return await _admin_call("sandbox_register", args, body)
@@ -610,14 +616,15 @@ async def sandbox_reset_image(agent: str, image: str) -> dict:
 
 
 @mcp.tool()
-async def sandbox_set_workspace(agent: str, workspace: str = "") -> dict:
+async def sandbox_set_workspace(agent: str, workspace: str = "", read_only: bool = False) -> dict:
     """Switch an agent's /workspace mount between its default server folder (workspace="") and an allowed host folder.
-    Stops the VM if running so the next start mounts the new folder. Admin key only."""
+    When read_only=True on a custom workspace, /workspace is mounted read-only. Stops the VM if running. Admin key only."""
 
     async def body():
         rec = _known(agent)
         cfg = get_cfg()
         custom = bool(str(workspace or "").strip())
+        ro = bool(read_only) if custom else False
         if custom:
             try:
                 ws = validate_custom_workspace(workspace, cfg.allowed_workspace_roots)
@@ -633,10 +640,12 @@ async def sandbox_set_workspace(agent: str, workspace: str = "") -> dict:
         was_running = bool((await _in_thread(get_mgr().status, rec)).get("running"))
         if was_running:
             await _in_thread(get_mgr().stop, agent)
-        await _in_thread(update_agent, cfg.agents_path, agent, workspace=ws)
-        return {"ok": True, "agent": agent, "custom_workspace": custom, "stopped": was_running}
+        await _in_thread(update_agent, cfg.agents_path, agent, workspace=ws, workspace_ro=ro)
+        return {"ok": True, "agent": agent, "custom_workspace": custom, "workspace_ro": ro, "stopped": was_running}
 
-    return await _admin_call("sandbox_set_workspace", {"agent": agent, "workspace": workspace}, body)
+    return await _admin_call(
+        "sandbox_set_workspace", {"agent": agent, "workspace": workspace, "read_only": bool(read_only)}, body
+    )
 
 
 def build_app(cfg: Config | None = None, mgr: Manager | None = None):

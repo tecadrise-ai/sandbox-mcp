@@ -11,10 +11,12 @@ if [ -e /dev/ptmx ]; then chmod 666 /dev/ptmx; fi
 ip link set lo up
 IP=""
 GW=""
+WS_RO=""
 for w in $(cat /proc/cmdline); do
   case "$w" in
     sbx_ip=*) IP=${w#*=} ;;
     sbx_gw=*) GW=${w#*=} ;;
+    sbx_ws_ro=1) WS_RO=1 ;;
   esac
 done
 if [ -n "$IP" ]; then
@@ -28,7 +30,11 @@ if [ -n "$IP" ]; then
   done
   printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
 fi
-mount -t virtiofs hostshare /workspace 2>/tmp/virtiofs.e
+if [ "$WS_RO" = "1" ]; then
+  mount -t virtiofs -o ro hostshare /workspace 2>/tmp/virtiofs.e
+else
+  mount -t virtiofs hostshare /workspace 2>/tmp/virtiofs.e
+fi
 if grep -q hostshare /proc/mounts; then
   echo virtiofs-up
 else

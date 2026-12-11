@@ -23,6 +23,7 @@ class Agent:
     network: bool = False
     base: str = ""
     idle_minutes: int = 15
+    workspace_ro: bool = False
 
 
 def _dump_agents(agents: list[Agent]) -> str:
@@ -39,6 +40,7 @@ def _dump_agents(agents: list[Agent]) -> str:
         parts.append("network = %s" % ("true" if a.network else "false"))
         parts.append("base = %s" % _toml_str(a.base))
         parts.append("idle_minutes = %s" % int(a.idle_minutes))
+        parts.append("workspace_ro = %s" % ("true" if a.workspace_ro else "false"))
         parts.append("")
     return "\n".join(parts)
 
@@ -66,6 +68,7 @@ def load_agents(path: str) -> list[Agent]:
                 network=bool(row.get("network")),
                 base=str(row.get("base") or ""),
                 idle_minutes=int(row["idle_minutes"]) if "idle_minutes" in row else 15,
+                workspace_ro=bool(row.get("workspace_ro")),
             )
         )
     return out
@@ -84,7 +87,7 @@ _update_lock = threading.Lock()
 
 def update_agent(path: str, agent_id: str, **changes) -> Agent:
     """Change settings for one agent and save agents.toml atomically."""
-    allowed = {"vcpu", "ram_mb", "network", "idle_minutes", "base", "workspace"}
+    allowed = {"vcpu", "ram_mb", "network", "idle_minutes", "base", "workspace", "workspace_ro"}
     bad = set(changes) - allowed
     if bad:
         raise ValueError("cannot change %s" % ", ".join(sorted(bad)))
@@ -148,6 +151,7 @@ def register_agent(
     image: str = "",
     base: str = "",
     idle_minutes: int = 15,
+    workspace_ro: bool = False,
     replace: bool = True,
 ) -> str:
     if not _ID_RE.match(agent_id):
@@ -176,6 +180,7 @@ def register_agent(
             network=network,
             base=base,
             idle_minutes=idle_minutes,
+            workspace_ro=bool(workspace_ro),
         )
         agents = [a for a in agents if a.agent_id != agent_id]
         agents.append(rec)

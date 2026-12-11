@@ -69,6 +69,7 @@ async def test_config_without_args_returns_current_settings(tmp_path):
         "idle_minutes": 15,
         "image": "alpine",
         "custom_workspace": True,
+        "workspace_ro": False,
         "changed": [],
         "restart_needed": False,
     }
