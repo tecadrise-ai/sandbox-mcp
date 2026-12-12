@@ -65,7 +65,7 @@ An agent that runs arbitrary shell commands and browses arbitrary websites is un
 
 - **One VM per agent** using Cloud Hypervisor, booted on demand and idempotent on restart
 - **Desktop and browser** in every VM: Chromium driven through Playwright over CDP, plus a VNC view bound to `127.0.0.1` only
-- **Workspace mount**: the agent's folder appears at `/workspace` through virtio-fs
+- **Workspace mount**: the agent's folder appears at `/workspace` through virtio-fs, with optional **read-only mode** (`workspace_ro` / `read_only`) enforced at the host mount, guest mount, and `write_file` tool guard
 - **Host control over virtio-vsock**, so control keeps working when guest networking is off
 - **Optional network** per agent: its own tap device and NAT, with VM-to-VM and VM-to-host traffic dropped
 - **TLS by default**: a self-signed certificate is created on first start; clients pin it by its file or SHA-256 fingerprint, with no domain or CA needed
@@ -217,14 +217,14 @@ Copy `sandbox-mcp.example.toml` to `sandbox-mcp.toml` (git-ignored).
 An app that holds the admin key registers agents over MCP, so nobody edits `agents.toml` by hand:
 
 1. `sandbox_images` lists the images in the base folder and the allowed ranges for vCPU, RAM and idle timeout.
-2. `sandbox_register(agent, image, vcpu, ram_mb, network, idle_minutes, workspace)` saves the agent, makes its workspace folder under `workspaces_dir` (or uses `workspace`, a host folder strictly inside `allowed_workspace_roots`), picks a free VNC port and returns the agent token once. Only the token's sha256 goes into `agents.toml`. Registering the same agent again fails with `already registered`.
+2. `sandbox_register(agent, image, vcpu, ram_mb, network, idle_minutes, workspace, workspace_ro)` saves the agent, makes its workspace folder under `workspaces_dir` (or uses `workspace`, a host folder strictly inside `allowed_workspace_roots`, optionally read-only with `workspace_ro=true`), picks a free VNC port and returns the agent token once. Only the token's sha256 goes into `agents.toml`. Registering the same agent again fails with `already registered`.
 3. The app connects with the agent token. On the first `sandbox_start` the agent's disk is copied from its image.
 
 If the app loses the token, `sandbox_new_token(agent)` issues a new one; the disk, files and settings stay. Tokens cannot be recovered because only hashes are stored.
 
-`sandbox_set_workspace(agent, workspace)` switches an agent between its default folder (`workspace=""`) and an allowed host folder, such as the app's own working folder for that agent. A running VM is stopped so the next start mounts the new folder. The path must be an existing folder strictly inside one of the allowed roots, after symlinks are resolved.
+`sandbox_set_workspace(agent, workspace, read_only)` switches an agent between its default folder (`workspace=""`) and an allowed host folder, such as the app's own working folder for that agent, and toggles read-only mounting (`read_only=true`). A running VM is stopped so the next start mounts the new folder. The path must be an existing folder strictly inside one of the allowed roots, after symlinks are resolved.
 
-Per-agent settings are `image`, `vcpu`, `ram_mb`, `network`, `idle_minutes` (stop the VM after that many minutes without tool calls, 0 = never), `workspace` and `vnc_port`. An agent can change its own `vcpu`, `ram_mb`, `network` and `idle_minutes` with `sandbox_config`; no image rebuild is needed.
+Per-agent settings are `image`, `vcpu`, `ram_mb`, `network`, `idle_minutes` (stop the VM after that many minutes without tool calls, 0 = never), `workspace`, `workspace_ro` and `vnc_port`. An agent can change its own `vcpu`, `ram_mb`, `network` and `idle_minutes` with `sandbox_config`; no image rebuild is needed.
 
 The CLI still works for scripts and tests:
 
@@ -289,7 +289,7 @@ Admin tools need the admin key as the Bearer token and refuse agent tokens; agen
 | `sandbox_register` | Register an agent with image and settings; returns its token once |
 | `sandbox_new_token` | Replace an agent's token; disk, files and settings stay |
 | `sandbox_unregister` | Stop the VM, delete the agent's entry and VM disk; workspace files are kept |
-| `sandbox_set_workspace` | Mount an allowed host folder (or the default folder) as the agent's `/workspace`; stops a running VM |
+| `sandbox_set_workspace` | Mount an allowed host folder (or the default folder) as the agent's `/workspace`, with optional `read_only=true`; stops a running VM |
 | `sandbox_reset_image` | Stop the VM, delete its disk and switch to another image; installed software is lost, workspace files and the token stay |
 
 ## Project structure
